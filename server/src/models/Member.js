@@ -65,6 +65,16 @@ const memberSchema = new mongoose.Schema(
       trim: true,
       default: '',
     },
+    appliedPaymentIds: {
+      type: [
+        {
+          type: mongoose.Schema.Types.ObjectId,
+          ref: 'Payment',
+        },
+      ],
+      default: [],
+      select: false,
+    },
   },
   {
     timestamps: true,

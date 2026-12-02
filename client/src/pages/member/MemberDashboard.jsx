@@ -59,9 +59,13 @@ const formatPaymentMethodLabel = (method) => {
     case 'debit_card':
       return 'Debit Card';
     case 'upi':
-      return 'QR / UPI';
+      return 'UPI / QR';
+    case 'netbanking':
+      return 'Netbanking';
+    case 'wallet':
+      return 'Wallet';
     case 'card':
-      return 'Card (POS)';
+      return 'Card';
     case 'cash':
       return 'Cash';
     case 'bank_transfer':
@@ -370,7 +374,7 @@ export default function MemberDashboard() {
     });
   };
 
-  // Handle Online Payment via Razorpay Standard Checkout (UPI/QR, Credit Card, Debit Card, Netbanking inside Razorpay)
+  // Handle Online Payment via Official Razorpay Standard Checkout
   const handleInitiatePayment = async (planToBuy) => {
     const targetPlan = planToBuy || selectedPlanForPurchase;
     if (!targetPlan) {
@@ -389,10 +393,10 @@ export default function MemberDashboard() {
         return;
       }
 
-      // 1. Create order on backend (authoritative pricing)
+      // 1. Create order on backend (authoritative DB pricing)
       const orderData = await paymentsApi.createOrder({ planId: targetPlan._id });
 
-      // 2. Open official Razorpay Checkout Modal with clean blocks (no duplicate Cards tab)
+      // 2. Open official Razorpay Standard Checkout (renders merchant-enabled Cards, UPI/Scan QR, Netbanking & Wallets natively)
       const options = {
         key: orderData.keyId,
         amount: orderData.amountInPaise,
@@ -409,74 +413,12 @@ export default function MemberDashboard() {
           memberId: dashboardData?.member?._id,
           planId: targetPlan._id,
         },
-        config: {
-          display: {
-            blocks: {
-              upi_qr: {
-                name: 'UPI / QR',
-                instruments: [
-                  {
-                    method: 'upi',
-                    flows: ['qr', 'collect', 'intent'],
-                  },
-                  {
-                    method: 'upi',
-                  },
-                ],
-              },
-              credit_card: {
-                name: 'Credit Card',
-                instruments: [
-                  {
-                    method: 'card',
-                    types: ['credit'],
-                  },
-                ],
-              },
-              debit_card: {
-                name: 'Debit Card',
-                instruments: [
-                  {
-                    method: 'card',
-                    types: ['debit'],
-                  },
-                ],
-              },
-              netbanking_banks: {
-                name: 'Netbanking',
-                instruments: [
-                  {
-                    method: 'netbanking',
-                  },
-                ],
-              },
-              wallets: {
-                name: 'Wallet',
-                instruments: [
-                  {
-                    method: 'wallet',
-                  },
-                ],
-              },
-            },
-            sequence: [
-              'block.upi_qr',
-              'block.credit_card',
-              'block.debit_card',
-              'block.netbanking_banks',
-              'block.wallets',
-            ],
-            preferences: {
-              show_default_blocks: false,
-            },
-          },
-        },
         theme: {
           color: '#ff4d00',
         },
         handler: async function (response) {
           try {
-            // 3. Server-side signature verification & fulfillment
+            // 3. Server-side HMAC + authoritative Razorpay API verification & fulfillment
             await paymentsApi.verifyPayment({
               razorpay_order_id: response.razorpay_order_id,
               razorpay_payment_id: response.razorpay_payment_id,
@@ -487,7 +429,7 @@ export default function MemberDashboard() {
             setRenewModalOpen(false);
             await Promise.all([loadMemberData(), loadPaymentHistory()]);
           } catch (verifyErr) {
-            setError(verifyErr.message || 'Payment signature verification failed.');
+            setError(verifyErr.message || 'Payment verification failed.');
           } finally {
             setPaymentProcessing(false);
           }
@@ -2100,7 +2042,7 @@ export default function MemberDashboard() {
           isOpen={renewModalOpen}
           onClose={() => setRenewModalOpen(false)}
           title="Select Membership Plan & Checkout"
-          subtitle="Choose your preferred tier. Payment is securely processed via Razorpay Sandbox."
+          subtitle="Choose your preferred tier. Payment is securely processed via Razorpay."
           size="lg"
         >
           <div>

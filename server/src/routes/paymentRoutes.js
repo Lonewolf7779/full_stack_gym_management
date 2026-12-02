@@ -3,7 +3,7 @@ const {
   getPaymentConfig,
   createRazorpayOrder,
   verifyPayment,
-  confirmUpiQrPayment,
+  rejectUnverifiedUpiConfirmation,
   handleWebhook,
   recordManualPayment,
   getMyPayments,
@@ -17,18 +17,20 @@ const { authorize } = require('../middleware/roleMiddleware');
 
 const router = express.Router();
 
-// Public routes (Webhook & Config)
+// Public routes (Cryptographically signature-verified Webhook & Public Key Config)
 router.post('/webhook', handleWebhook);
 router.get('/config', getPaymentConfig);
 
 // Protected routes (Require authenticated active session)
 router.use(protect);
 
-// Order creation & Signature verification
+// Order creation & Authoritative gateway verification
 router.post('/create-order', authorize('member', 'admin'), createRazorpayOrder);
 router.post('/verify', authorize('member', 'admin'), verifyPayment);
 router.post('/verify-payment', authorize('member', 'admin'), verifyPayment);
-router.post('/confirm-upi-qr', authorize('member', 'admin'), confirmUpiQrPayment);
+
+// Explicitly disabled legacy unverified UPI/QR endpoint (fails closed with HTTP 410)
+router.post('/confirm-upi-qr', authorize('member', 'admin'), rejectUnverifiedUpiConfirmation);
 
 // Member payment history
 router.get('/my-payments', authorize('member'), getMyPayments);

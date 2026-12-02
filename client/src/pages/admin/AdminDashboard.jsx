@@ -2648,7 +2648,9 @@ export default function AdminDashboard() {
                   <option value="">All Payment Methods</option>
                   <option value="credit_card">Credit Card</option>
                   <option value="debit_card">Debit Card</option>
-                  <option value="upi">QR / UPI</option>
+                  <option value="upi">UPI / QR</option>
+                  <option value="netbanking">Netbanking</option>
+                  <option value="wallet">Digital Wallet</option>
                   <option value="razorpay">Razorpay Online</option>
                   <option value="cash">Cash (Offline)</option>
                   <option value="card">Card (POS / Terminal)</option>
@@ -2765,7 +2767,11 @@ export default function AdminDashboard() {
                                 : pay.paymentMethod === 'debit_card'
                                 ? 'Debit Card'
                                 : pay.paymentMethod === 'upi'
-                                ? 'QR / UPI'
+                                ? 'UPI / QR'
+                                : pay.paymentMethod === 'netbanking'
+                                ? 'Netbanking'
+                                : pay.paymentMethod === 'wallet'
+                                ? 'Wallet'
                                 : pay.paymentMethod === 'razorpay'
                                 ? 'Razorpay'
                                 : pay.paymentMethod}
@@ -4746,7 +4752,11 @@ export default function AdminDashboard() {
                       : selectedAdminReceipt.paymentMethod === 'debit_card'
                       ? 'Debit Card'
                       : selectedAdminReceipt.paymentMethod === 'upi'
-                      ? 'QR / UPI'
+                      ? 'UPI / QR'
+                      : selectedAdminReceipt.paymentMethod === 'netbanking'
+                      ? 'Netbanking'
+                      : selectedAdminReceipt.paymentMethod === 'wallet'
+                      ? 'Digital Wallet'
                       : selectedAdminReceipt.paymentMethod === 'razorpay'
                       ? 'Razorpay Standard'
                       : selectedAdminReceipt.paymentMethod}

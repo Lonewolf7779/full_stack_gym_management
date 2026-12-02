@@ -27,7 +27,18 @@ const paymentSchema = new mongoose.Schema(
     paymentMethod: {
       type: String,
       enum: {
-        values: ['razorpay', 'cash', 'upi', 'card', 'credit_card', 'debit_card', 'bank_transfer', 'other'],
+        values: [
+          'razorpay',
+          'cash',
+          'upi',
+          'card',
+          'credit_card',
+          'debit_card',
+          'netbanking',
+          'wallet',
+          'bank_transfer',
+          'other',
+        ],
         message: '{VALUE} is not a supported payment method',
       },
       default: 'razorpay',
@@ -41,6 +52,27 @@ const paymentSchema = new mongoose.Schema(
       default: 'pending',
       index: true,
     },
+    fulfillmentStatus: {
+      type: String,
+      enum: {
+        values: ['unfulfilled', 'processing', 'fulfilled', 'failed'],
+        message: '{VALUE} is not a valid fulfillment status',
+      },
+      default: 'unfulfilled',
+      index: true,
+    },
+    fulfilledAt: {
+      type: Date,
+      default: null,
+    },
+    fulfillmentLockUntil: {
+      type: Date,
+      default: null,
+    },
+    fulfillmentError: {
+      type: String,
+      default: null,
+    },
     purpose: {
       type: String,
       enum: {
@@ -51,17 +83,11 @@ const paymentSchema = new mongoose.Schema(
     },
     razorpayOrderId: {
       type: String,
-      default: null,
       trim: true,
-      sparse: true,
-      index: true,
     },
     razorpayPaymentId: {
       type: String,
-      default: null,
       trim: true,
-      sparse: true,
-      index: true,
     },
     razorpaySignature: {
       type: String,
@@ -103,10 +129,30 @@ const paymentSchema = new mongoose.Schema(
   }
 );
 
+// Enforce database-level uniqueness on non-empty gateway order and payment IDs
+paymentSchema.index(
+  { razorpayOrderId: 1 },
+  {
+    name: 'uniq_razorpay_order_id',
+    unique: true,
+    partialFilterExpression: { razorpayOrderId: { $type: 'string', $gt: '' } },
+  }
+);
+
+paymentSchema.index(
+  { razorpayPaymentId: 1 },
+  {
+    name: 'uniq_razorpay_payment_id',
+    unique: true,
+    partialFilterExpression: { razorpayPaymentId: { $type: 'string', $gt: '' } },
+  }
+);
+
 // Helper method to format receipt representation
 paymentSchema.methods.toReceiptJSON = function () {
   const obj = this.toObject();
   delete obj.razorpaySignature;
+  delete obj.fulfillmentLockUntil;
   return obj;
 };
 
