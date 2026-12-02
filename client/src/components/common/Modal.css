@@ -97,6 +97,28 @@
   flex-grow: 1;
 }
 
+@media (max-width: 600px) {
+  .modal-backdrop {
+    padding: 0.65rem;
+  }
+
+  .modal-container {
+    max-height: 92vh;
+  }
+
+  .modal-header {
+    padding: 1.05rem 1.15rem;
+  }
+
+  .modal-title {
+    font-size: 1.15rem;
+  }
+
+  .modal-body {
+    padding: 1.05rem 1.15rem;
+  }
+}
+
 @keyframes fadeIn {
   from { opacity: 0; }
   to { opacity: 1; }

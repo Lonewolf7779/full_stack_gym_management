@@ -93,13 +93,17 @@ export default function AdminDashboard() {
     thisMonthRevenue: 0,
     totalTransactions: 0,
     paidTransactions: 0,
+    verifiedGatewayTransactions: 0,
+    unfulfilledPaidTransactions: 0,
     pendingTransactions: 0,
     failedTransactions: 0,
     refundedTransactions: 0,
+    cancelledTransactions: 0,
     methodBreakdown: [],
   });
   const [paymentSearch, setPaymentSearch] = useState('');
   const [paymentStatusFilter, setPaymentStatusFilter] = useState('');
+  const [paymentFulfillmentFilter, setPaymentFulfillmentFilter] = useState('');
   const [paymentMethodFilter, setPaymentMethodFilter] = useState('');
   const [paymentStartDateFilter, setPaymentStartDateFilter] = useState('');
   const [paymentEndDateFilter, setPaymentEndDateFilter] = useState('');
@@ -376,6 +380,7 @@ export default function AdminDashboard() {
       const params = {};
       if (paymentSearch) params.search = paymentSearch;
       if (paymentStatusFilter) params.status = paymentStatusFilter;
+      if (paymentFulfillmentFilter) params.fulfillmentStatus = paymentFulfillmentFilter;
       if (paymentMethodFilter) params.paymentMethod = paymentMethodFilter;
       if (paymentStartDateFilter) params.startDate = paymentStartDateFilter;
       if (paymentEndDateFilter) params.endDate = paymentEndDateFilter;
@@ -395,10 +400,61 @@ export default function AdminDashboard() {
   }, [
     paymentSearch,
     paymentStatusFilter,
+    paymentFulfillmentFilter,
     paymentMethodFilter,
     paymentStartDateFilter,
     paymentEndDateFilter,
   ]);
+
+  const formatAdminPaymentMethod = (pay) => {
+    const m = pay?.paymentMethod;
+    switch (m) {
+      case 'credit_card':
+        return 'Credit Card';
+      case 'debit_card':
+        return 'Debit Card';
+      case 'card':
+        return pay?.metadata?.verificationSource === 'admin_manual'
+          ? 'Card (Offline POS)'
+          : 'Generic Card';
+      case 'upi':
+        return 'UPI';
+      case 'netbanking':
+        return 'Netbanking';
+      case 'wallet':
+        return 'Wallet';
+      case 'cash':
+        return 'Cash';
+      case 'bank_transfer':
+        return 'Bank Transfer';
+      case 'other':
+        return 'Other (Offline)';
+      case 'razorpay':
+        return pay?.status === 'pending' ? 'Razorpay (Pending)' : 'Razorpay Online';
+      default:
+        return m || 'Unknown';
+    }
+  };
+
+  const getAdminVerificationProvenance = (pay) => {
+    if (pay?.metadata?.gatewayVerified === true) {
+      return { label: 'Gateway Verified', variant: 'success' };
+    }
+    const isOfflineManual =
+      pay?.metadata?.verificationSource === 'admin_manual' ||
+      (Boolean(pay?.recordedBy) &&
+        !pay?.razorpayOrderId &&
+        !pay?.razorpayPaymentId &&
+        /manual|administrator|front desk|pos/i.test(pay?.notes || ''));
+
+    if (isOfflineManual) {
+      return { label: 'Offline Recorded', variant: 'secondary' };
+    }
+    if (pay?.status === 'paid') {
+      return { label: 'Unverified / Legacy', variant: 'warning' };
+    }
+    return null;
+  };
 
   // Load Admin Gym-Wide Progress Logs
   const loadAdminProgress = useCallback(async () => {
@@ -2596,20 +2652,23 @@ export default function AdminDashboard() {
               </div>
 
               <div className="attendance-stat-box">
-                <span className="attendance-stat-label">Verified Paid</span>
+                <span className="attendance-stat-label">Paid Transactions</span>
                 <span className="attendance-stat-value" style={{ color: '#a78bfa' }}>
                   {paymentStats.paidTransactions}
                 </span>
-                <span className="attendance-stat-sub">Successful transactions</span>
+                <span className="attendance-stat-sub">
+                  {paymentStats.verifiedGatewayTransactions || 0} gateway-verified
+                </span>
               </div>
 
               <div className="attendance-stat-box">
                 <span className="attendance-stat-label">Pending / Issues</span>
-                <span className="attendance-stat-value" style={{ color: paymentStats.failedTransactions > 0 ? '#f87171' : 'var(--text-muted)' }}>
-                  {paymentStats.pendingTransactions + paymentStats.failedTransactions}
+                <span className="attendance-stat-value" style={{ color: (paymentStats.failedTransactions > 0 || paymentStats.unfulfilledPaidTransactions > 0) ? '#f87171' : 'var(--text-muted)' }}>
+                  {paymentStats.pendingTransactions + paymentStats.failedTransactions + (paymentStats.unfulfilledPaidTransactions || 0)}
                 </span>
                 <span className="attendance-stat-sub">
                   {paymentStats.pendingTransactions} pending &bull; {paymentStats.failedTransactions} failed
+                  {paymentStats.unfulfilledPaidTransactions > 0 ? ` · ${paymentStats.unfulfilledPaidTransactions} unfulfilled` : ''}
                 </span>
               </div>
             </div>
@@ -2634,10 +2693,24 @@ export default function AdminDashboard() {
                   value={paymentStatusFilter}
                   onChange={(e) => setPaymentStatusFilter(e.target.value)}
                 >
-                  <option value="">All Statuses</option>
-                  <option value="paid">Paid & Verified</option>
+                  <option value="">All Payment Statuses</option>
+                  <option value="paid">Paid</option>
                   <option value="pending">Pending</option>
                   <option value="failed">Failed</option>
+                  <option value="cancelled">Cancelled</option>
+                  <option value="refunded">Refunded</option>
+                </select>
+
+                <select
+                  className="filter-select"
+                  value={paymentFulfillmentFilter}
+                  onChange={(e) => setPaymentFulfillmentFilter(e.target.value)}
+                >
+                  <option value="">All Fulfillment States</option>
+                  <option value="fulfilled">Fulfilled</option>
+                  <option value="processing">Activating (Processing)</option>
+                  <option value="failed">Fulfillment Failed</option>
+                  <option value="unfulfilled">Unfulfilled</option>
                 </select>
 
                 <select
@@ -2648,14 +2721,14 @@ export default function AdminDashboard() {
                   <option value="">All Payment Methods</option>
                   <option value="credit_card">Credit Card</option>
                   <option value="debit_card">Debit Card</option>
-                  <option value="upi">UPI / QR</option>
+                  <option value="card">Generic Card / POS</option>
+                  <option value="upi">UPI</option>
                   <option value="netbanking">Netbanking</option>
-                  <option value="wallet">Digital Wallet</option>
-                  <option value="razorpay">Razorpay Online</option>
+                  <option value="wallet">Wallet</option>
                   <option value="cash">Cash (Offline)</option>
-                  <option value="card">Card (POS / Terminal)</option>
-                  <option value="bank_transfer">Bank Transfer</option>
-                  <option value="other">Other</option>
+                  <option value="bank_transfer">Bank Transfer (Offline)</option>
+                  <option value="other">Other (Offline)</option>
+                  <option value="razorpay">Razorpay (Pending / Legacy)</option>
                 </select>
 
                 <input
@@ -2676,13 +2749,14 @@ export default function AdminDashboard() {
                   title="Filter to End Date"
                 />
 
-                {(paymentSearch || paymentStatusFilter || paymentMethodFilter || paymentStartDateFilter || paymentEndDateFilter) && (
+                {(paymentSearch || paymentStatusFilter || paymentFulfillmentFilter || paymentMethodFilter || paymentStartDateFilter || paymentEndDateFilter) && (
                   <Button
                     variant="ghost"
                     size="sm"
                     onClick={() => {
                       setPaymentSearch('');
                       setPaymentStatusFilter('');
+                      setPaymentFulfillmentFilter('');
                       setPaymentMethodFilter('');
                       setPaymentStartDateFilter('');
                       setPaymentEndDateFilter('');
@@ -2707,97 +2781,116 @@ export default function AdminDashboard() {
                         <th>Member</th>
                         <th>Plan / Purpose</th>
                         <th>Amount</th>
-                        <th>Method</th>
-                        <th>Status</th>
+                        <th>Method & Provenance</th>
+                        <th>Payment Status</th>
+                        <th>Fulfillment</th>
                         <th>Payment Date</th>
-                        <th>Recorded By</th>
                         <th>Actions</th>
                       </tr>
                     </thead>
                     <tbody>
-                      {paymentsList.map((pay) => (
-                        <tr key={pay._id}>
-                          <td>
-                            <span style={{ fontFamily: 'monospace', fontWeight: 700, color: '#ffffff' }}>
-                              {pay.receiptNumber}
-                            </span>
-                          </td>
-                          <td>
-                            <div style={{ display: 'flex', flexDirection: 'column' }}>
-                              <strong style={{ color: '#ffffff' }}>
-                                {pay.member?.user?.name || 'Athlete'}
-                              </strong>
-                              <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
-                                {pay.member?.user?.email}
+                      {paymentsList.map((pay) => {
+                        const provenance = getAdminVerificationProvenance(pay);
+                        return (
+                          <tr key={pay._id}>
+                            <td>
+                              <span style={{ fontFamily: 'monospace', fontWeight: 700, color: '#ffffff' }}>
+                                {pay.receiptNumber}
                               </span>
-                            </div>
-                          </td>
-                          <td>
-                            <span style={{ fontWeight: 600 }}>
-                              {pay.membershipPlan?.name || (pay.purpose === 'renewal' ? 'Renewal' : 'Membership')}
-                            </span>
-                            {pay.membershipPlan?.duration && (
-                              <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)', display: 'block' }}>
-                                {pay.membershipPlan.duration} mo duration
+                            </td>
+                            <td>
+                              <div style={{ display: 'flex', flexDirection: 'column' }}>
+                                <strong style={{ color: '#ffffff' }}>
+                                  {pay.member?.user?.name || 'Athlete'}
+                                </strong>
+                                <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
+                                  {pay.member?.user?.email}
+                                </span>
+                              </div>
+                            </td>
+                            <td>
+                              <span style={{ fontWeight: 600 }}>
+                                {pay.membershipPlan?.name || (pay.purpose === 'renewal' ? 'Renewal' : 'Membership')}
                               </span>
-                            )}
-                          </td>
-                          <td>
-                            <span style={{ fontFamily: 'var(--font-heading)', fontWeight: 800, fontSize: '1.05rem', color: '#ffffff' }}>
-                              ₹{pay.amount}
-                            </span>
-                          </td>
-                          <td>
-                            <span
-                              style={{
-                                textTransform: 'uppercase',
-                                fontSize: '0.75rem',
-                                fontWeight: 800,
-                                letterSpacing: '0.05em',
-                                color:
-                                  pay.paymentMethod === 'razorpay' || pay.paymentMethod === 'upi'
-                                    ? '#00e5ff'
-                                    : pay.paymentMethod === 'cash'
-                                    ? '#34d399'
-                                    : 'var(--primary)',
-                              }}
-                            >
-                              {pay.paymentMethod === 'credit_card'
-                                ? 'Credit Card'
-                                : pay.paymentMethod === 'debit_card'
-                                ? 'Debit Card'
-                                : pay.paymentMethod === 'upi'
-                                ? 'UPI / QR'
-                                : pay.paymentMethod === 'netbanking'
-                                ? 'Netbanking'
-                                : pay.paymentMethod === 'wallet'
-                                ? 'Wallet'
-                                : pay.paymentMethod === 'razorpay'
-                                ? 'Razorpay'
-                                : pay.paymentMethod}
-                            </span>
-                          </td>
-                          <td>
-                            {pay.status === 'paid' ? (
-                              <Badge variant="primary" size="sm">Paid</Badge>
-                            ) : pay.status === 'pending' ? (
-                              <Badge variant="warning" size="sm">Pending</Badge>
-                            ) : (
-                              <Badge variant="danger" size="sm">Failed</Badge>
-                            )}
-                          </td>
-                          <td>
-                            <span style={{ fontSize: '0.88rem', color: 'var(--text-secondary)' }}>
-                              {pay.paymentDate
-                                ? new Date(pay.paymentDate).toLocaleDateString()
-                                : new Date(pay.createdAt).toLocaleDateString()}
-                            </span>
-                          </td>
-                          <td>
-                            <span style={{ fontSize: '0.82rem', color: 'var(--text-muted)' }}>
-                              {pay.recordedBy?.name || (pay.paymentMethod === 'razorpay' ? 'Online Gateway' : 'System')}
-                            </span>
-                          </td>
+                              {pay.membershipPlan?.duration && (
+                                <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)', display: 'block' }}>
+                                  {pay.membershipPlan.duration} mo duration
+                                </span>
+                              )}
+                            </td>
+                            <td>
+                              <span style={{ fontFamily: 'var(--font-heading)', fontWeight: 800, fontSize: '1.05rem', color: '#ffffff' }}>
+                                ₹{pay.amount}
+                              </span>
+                            </td>
+                            <td>
+                              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem', alignItems: 'flex-start' }}>
+                                <span
+                                  style={{
+                                    textTransform: 'uppercase',
+                                    fontSize: '0.75rem',
+                                    fontWeight: 800,
+                                    letterSpacing: '0.05em',
+                                    color:
+                                      pay.paymentMethod === 'upi' || pay.paymentMethod === 'netbanking' || pay.paymentMethod === 'wallet'
+                                        ? '#00e5ff'
+                                        : pay.paymentMethod === 'cash' || pay.paymentMethod === 'bank_transfer'
+                                        ? '#34d399'
+                                        : 'var(--primary)',
+                                  }}
+                                >
+                                  {formatAdminPaymentMethod(pay)}
+                                </span>
+                                {provenance && (
+                                  <Badge variant={provenance.variant} size="sm">
+                                    {provenance.label}
+                                  </Badge>
+                                )}
+                              </div>
+                            </td>
+                            <td>
+                              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.2rem', alignItems: 'flex-start' }}>
+                                {pay.status === 'paid' ? (
+                                  <Badge variant="success" size="sm">Paid</Badge>
+                                ) : pay.status === 'pending' ? (
+                                  <Badge variant="warning" size="sm">Pending</Badge>
+                                ) : pay.status === 'cancelled' ? (
+                                  <Badge variant="outline" size="sm">Cancelled</Badge>
+                                ) : pay.status === 'refunded' ? (
+                                  <Badge variant="secondary" size="sm">Refunded</Badge>
+                                ) : (
+                                  <Badge variant="danger" size="sm">Failed</Badge>
+                                )}
+                                {pay.metadata?.partiallyRefunded && (
+                                  <span style={{ fontSize: '0.68rem', color: '#fbbf24', fontWeight: 700 }}>
+                                    Partial Refund
+                                  </span>
+                                )}
+                              </div>
+                            </td>
+                            <td>
+                              {pay.status !== 'paid' ? (
+                                <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>—</span>
+                              ) : pay.fulfillmentStatus === 'fulfilled' ? (
+                                <Badge variant="success" size="sm">Fulfilled</Badge>
+                              ) : pay.fulfillmentStatus === 'processing' ? (
+                                <Badge variant="warning" size="sm">Activating</Badge>
+                              ) : pay.fulfillmentStatus === 'failed' ? (
+                                <Badge variant="danger" size="sm">Failed</Badge>
+                              ) : (
+                                <Badge variant="outline" size="sm">Unfulfilled</Badge>
+                              )}
+                            </td>
+                            <td>
+                              <span style={{ fontSize: '0.88rem', color: 'var(--text-secondary)' }}>
+                                {pay.paymentDate
+                                  ? new Date(pay.paymentDate).toLocaleDateString()
+                                  : new Date(pay.createdAt).toLocaleDateString()}
+                              </span>
+                              <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', display: 'block' }}>
+                                {pay.recordedBy?.name || 'Online Checkout'}
+                              </span>
+                            </td>
                           <td>
                             <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center' }}>
                               <button
@@ -2822,7 +2915,8 @@ export default function AdminDashboard() {
                             </div>
                           </td>
                         </tr>
-                      ))}
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
@@ -4700,7 +4794,7 @@ export default function AdminDashboard() {
             setSelectedAdminReceipt(null);
           }}
           title="Payment Audit Receipt"
-          subtitle="Cryptographically verified transaction record and ledger reference."
+          subtitle="Transaction ledger record, fulfillment state, and verification provenance."
           size="md"
         >
           {selectedAdminReceipt && (
@@ -4716,7 +4810,13 @@ export default function AdminDashboard() {
                 </div>
                 <div style={{ textAlign: 'right' }}>
                   <Badge
-                    variant={selectedAdminReceipt.status === 'paid' ? 'primary' : 'warning'}
+                    variant={
+                      selectedAdminReceipt.status === 'paid'
+                        ? 'success'
+                        : selectedAdminReceipt.status === 'pending'
+                        ? 'warning'
+                        : 'danger'
+                    }
                     size="md"
                   >
                     {selectedAdminReceipt.status.toUpperCase()}
@@ -4746,20 +4846,18 @@ export default function AdminDashboard() {
                 </div>
                 <div className="receipt-meta-item">
                   <label>Payment Channel</label>
+                  <span>{formatAdminPaymentMethod(selectedAdminReceipt)}</span>
+                </div>
+                <div className="receipt-meta-item">
+                  <label>Verification Provenance</label>
+                  <span>
+                    {getAdminVerificationProvenance(selectedAdminReceipt)?.label || 'Pending Gateway'}
+                  </span>
+                </div>
+                <div className="receipt-meta-item">
+                  <label>Membership Fulfillment</label>
                   <span style={{ textTransform: 'capitalize' }}>
-                    {selectedAdminReceipt.paymentMethod === 'credit_card'
-                      ? 'Credit Card'
-                      : selectedAdminReceipt.paymentMethod === 'debit_card'
-                      ? 'Debit Card'
-                      : selectedAdminReceipt.paymentMethod === 'upi'
-                      ? 'UPI / QR'
-                      : selectedAdminReceipt.paymentMethod === 'netbanking'
-                      ? 'Netbanking'
-                      : selectedAdminReceipt.paymentMethod === 'wallet'
-                      ? 'Digital Wallet'
-                      : selectedAdminReceipt.paymentMethod === 'razorpay'
-                      ? 'Razorpay Standard'
-                      : selectedAdminReceipt.paymentMethod}
+                    {selectedAdminReceipt.fulfillmentStatus || 'Unrecorded (Legacy)'}
                   </span>
                 </div>
               </div>

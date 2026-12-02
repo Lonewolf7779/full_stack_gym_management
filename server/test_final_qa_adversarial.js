@@ -462,7 +462,10 @@ async function runAdversarialTests() {
   // 5.4 Payment verification with genuine matching signature
   const genuinePaymentId = `pay_real_${ts}`;
   const orderId = orderRes.data.data.orderId;
-  const razorpaySecret = process.env.RAZORPAY_KEY_SECRET || 'IronForgeRazorpaySecret2026Key';
+  const razorpaySecret = process.env.RAZORPAY_KEY_SECRET;
+  if (!razorpaySecret) {
+    throw new Error('Test runner requires isolated RAZORPAY_KEY_SECRET in env.');
+  }
   const validSignature = crypto
     .createHmac('sha256', razorpaySecret)
     .update(`${orderId}|${genuinePaymentId}`)
@@ -479,6 +482,8 @@ async function runAdversarialTests() {
   );
   assert(genuineVerify.status === 200, '5.6 Genuine signature payment verification succeeded with HTTP 200');
   assert(genuineVerify.data.data.payment.status === 'paid', '5.7 Payment record status is paid');
+  assert(genuineVerify.data.data.payment.fulfillmentStatus === 'fulfilled', '5.7b Payment record fulfillmentStatus is fulfilled');
+  assert(genuineVerify.data.data.payment.metadata?.gatewayVerified === true, '5.7c Payment record carries authoritative gatewayVerified flag');
 
   // 5.5 Duplicate payment verification (Idempotency)
   const replayVerify = await request(

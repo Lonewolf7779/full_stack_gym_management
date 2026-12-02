@@ -44,6 +44,12 @@
   border: 1px solid rgba(245, 158, 11, 0.3);
 }
 
+.gym-badge-danger {
+  background: rgba(239, 68, 68, 0.14);
+  color: #f87171;
+  border: 1px solid rgba(239, 68, 68, 0.32);
+}
+
 .gym-badge-outline {
   background: transparent;
   color: var(--text-secondary);

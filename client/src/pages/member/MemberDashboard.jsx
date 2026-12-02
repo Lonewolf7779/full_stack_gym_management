@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import {
   UserCheck,
@@ -15,6 +15,13 @@ import {
   Edit2,
   Sparkles,
   Shield,
+  ShieldCheck,
+  QrCode,
+  Landmark,
+  Wallet,
+  Loader2,
+  Info,
+  XCircle,
   Dumbbell,
   Layers,
   Flame,
@@ -52,6 +59,110 @@ import {
 import './MemberDashboard.css';
 import '../admin/AdminDashboard.css';
 
+const ACTIVE_ORDER_STORAGE_KEY = 'ironforge_active_checkout_order';
+const POLL_BACKOFF_DELAYS_MS = [2000, 4000, 8000, 15000, 25000];
+
+const CHECKOUT_PAYMENT_OPTIONS = [
+  {
+    id: 'credit_card',
+    title: 'Credit Card',
+    description: 'Pay securely using supported credit cards.',
+    meta: 'Visa · Mastercard · RuPay',
+    icon: CreditCard,
+  },
+  {
+    id: 'debit_card',
+    title: 'Debit Card',
+    description: 'Pay securely using supported debit cards.',
+    meta: 'Domestic Bank Debit Cards',
+    icon: Shield,
+  },
+  {
+    id: 'upi',
+    title: 'UPI / Scan QR',
+    description: 'Pay using supported UPI apps or scan a secure payment QR when available.',
+    meta: 'UPI Intent · Dynamic QR',
+    icon: QrCode,
+  },
+  {
+    id: 'netbanking',
+    title: 'Netbanking',
+    description: 'Pay directly through supported banks.',
+    meta: 'All Supported Indian Banks',
+    icon: Landmark,
+  },
+  {
+    id: 'wallet',
+    title: 'Digital Wallet',
+    description: 'Pay using supported digital wallets.',
+    meta: 'Supported Digital Wallets',
+    icon: Wallet,
+  },
+];
+
+const CHECKOUT_LIFECYCLE_META = {
+  creating_order: {
+    label: 'Creating secure payment order',
+    detail: 'Validating authoritative plan pricing and creating an encrypted Razorpay order...',
+    tone: 'info',
+    spinning: true,
+  },
+  opening_checkout: {
+    label: 'Opening Razorpay Checkout',
+    detail: 'Initializing official Razorpay Standard Checkout window...',
+    tone: 'info',
+    spinning: true,
+  },
+  awaiting_payment: {
+    label: 'Awaiting payment',
+    detail: 'Complete your payment inside the Razorpay Checkout window.',
+    tone: 'info',
+    spinning: true,
+  },
+  verifying_payment: {
+    label: 'Verifying payment',
+    detail: 'Confirming cryptographic signature and captured transaction status with Razorpay...',
+    tone: 'info',
+    spinning: true,
+  },
+  payment_pending: {
+    label: 'Payment pending',
+    detail: 'Awaiting confirmation from your bank or UPI app. Status is checked automatically.',
+    tone: 'warning',
+    spinning: true,
+  },
+  paid_and_active: {
+    label: 'Payment successful',
+    detail: 'Payment verified with Razorpay and your IronForge membership is active!',
+    tone: 'success',
+    spinning: false,
+  },
+  payment_failed: {
+    label: 'Payment failed',
+    detail: 'Transaction was not captured. Your membership was not charged—you may try again safely.',
+    tone: 'danger',
+    spinning: false,
+  },
+  payment_cancelled: {
+    label: 'Payment cancelled',
+    detail: 'Checkout was closed before completion. If you already approved a UPI payment, click Check Payment Status.',
+    tone: 'neutral',
+    spinning: false,
+  },
+  activation_pending: {
+    label: 'Payment received, membership activation pending',
+    detail: 'Your payment is confirmed as captured on Razorpay while membership activation completes. Click Retry Activation below or share your Order ID with front-desk support.',
+    tone: 'warning',
+    spinning: false,
+  },
+  payment_refunded: {
+    label: 'Payment refunded',
+    detail: 'This payment was refunded through the payment gateway.',
+    tone: 'neutral',
+    spinning: false,
+  },
+};
+
 const formatPaymentMethodLabel = (method) => {
   switch (method) {
     case 'credit_card':
@@ -59,19 +170,19 @@ const formatPaymentMethodLabel = (method) => {
     case 'debit_card':
       return 'Debit Card';
     case 'upi':
-      return 'UPI / QR';
+      return 'UPI / Scan QR';
     case 'netbanking':
       return 'Netbanking';
     case 'wallet':
-      return 'Wallet';
+      return 'Digital Wallet';
     case 'card':
-      return 'Card';
+      return 'Card (Generic)';
     case 'cash':
       return 'Cash';
     case 'bank_transfer':
       return 'Bank Transfer';
     case 'razorpay':
-      return 'Razorpay';
+      return 'Razorpay Checkout';
     default:
       return method || 'Online';
   }
@@ -115,9 +226,34 @@ export default function MemberDashboard() {
   const [availablePlans, setAvailablePlans] = useState([]);
   const [renewModalOpen, setRenewModalOpen] = useState(false);
   const [selectedPlanForPurchase, setSelectedPlanForPurchase] = useState(null);
+  const [selectedPaymentMethod, setSelectedPaymentMethod] = useState('upi');
+  const [gatewayConfig, setGatewayConfig] = useState({
+    loading: true,
+    available: true,
+    mode: 'test',
+    verifiedByGateway: false,
+    methods: {
+      credit_card: true,
+      debit_card: true,
+      upi: true,
+      netbanking: true,
+      wallet: true,
+    },
+    methodDetails: null,
+    errorMessage: '',
+  });
   const [paymentProcessing, setPaymentProcessing] = useState(false);
+  const [checkoutLifecycle, setCheckoutLifecycle] = useState(null);
+  const [checkoutStatusDetail, setCheckoutStatusDetail] = useState('');
+  const [activeOrderContext, setActiveOrderContext] = useState(null);
+  const [checkingOrderStatus, setCheckingOrderStatus] = useState(false);
   const [receiptModalOpen, setReceiptModalOpen] = useState(false);
   const [selectedReceipt, setSelectedReceipt] = useState(null);
+
+  const inFlightCheckoutRef = useRef(false);
+  const pollTimerRef = useRef(null);
+  const methodOptionRefs = useRef({});
+  const autoReconciledInitialRef = useRef(false);
 
   // Fitness Progress & Body Composition States
   const [progressRecords, setProgressRecords] = useState([]);
@@ -268,6 +404,44 @@ export default function MemberDashboard() {
     }
   }, [selectedPlanForPurchase]);
 
+  const loadGatewayConfig = useCallback(async () => {
+    try {
+      setGatewayConfig((prev) => ({ ...prev, loading: true, errorMessage: '' }));
+      const cfg = await paymentsApi.getConfig();
+      const methods = cfg?.methods || {
+        credit_card: true,
+        debit_card: true,
+        upi: true,
+        netbanking: true,
+        wallet: true,
+      };
+      setGatewayConfig({
+        loading: false,
+        available: true,
+        mode: cfg?.mode || 'test',
+        verifiedByGateway: Boolean(cfg?.verifiedByGateway),
+        methods,
+        methodDetails: cfg?.methodDetails || null,
+        errorMessage: '',
+      });
+
+      // If currently selected option is explicitly disabled on merchant gateway, auto-select first available method
+      if (cfg?.verifiedByGateway && methods[selectedPaymentMethod] === false) {
+        const firstEnabled = CHECKOUT_PAYMENT_OPTIONS.find((opt) => methods[opt.id] !== false);
+        if (firstEnabled) {
+          setSelectedPaymentMethod(firstEnabled.id);
+        }
+      }
+    } catch (err) {
+      setGatewayConfig((prev) => ({
+        ...prev,
+        loading: false,
+        available: false,
+        errorMessage: err.message || 'Online payment gateway is currently unavailable.',
+      }));
+    }
+  }, [selectedPaymentMethod]);
+
   useEffect(() => {
     loadMemberData();
     loadTodayStatus();
@@ -275,7 +449,24 @@ export default function MemberDashboard() {
     loadPaymentHistory();
     loadAvailablePlans();
     loadProgressHistory();
-  }, [loadMemberData, loadTodayStatus, loadAttendanceHistory, loadPaymentHistory, loadAvailablePlans, loadProgressHistory]);
+    loadGatewayConfig();
+  }, [
+    loadMemberData,
+    loadTodayStatus,
+    loadAttendanceHistory,
+    loadPaymentHistory,
+    loadAvailablePlans,
+    loadProgressHistory,
+    loadGatewayConfig,
+  ]);
+
+  useEffect(() => {
+    return () => {
+      if (pollTimerRef.current) {
+        clearTimeout(pollTimerRef.current);
+      }
+    };
+  }, []);
 
   const handleOpenAddProgress = () => {
     setEditingProgressId(null);
@@ -359,6 +550,243 @@ export default function MemberDashboard() {
     }
   };
 
+  const clearStoredActiveOrder = useCallback(() => {
+    try {
+      sessionStorage.removeItem(ACTIVE_ORDER_STORAGE_KEY);
+    } catch (e) {
+      // Ignore storage access errors in restricted webviews
+    }
+  }, []);
+
+  const persistActiveOrder = useCallback((ctx) => {
+    setActiveOrderContext(ctx);
+    try {
+      if (ctx && ctx.orderId) {
+        sessionStorage.setItem(ACTIVE_ORDER_STORAGE_KEY, JSON.stringify(ctx));
+      } else {
+        sessionStorage.removeItem(ACTIVE_ORDER_STORAGE_KEY);
+      }
+    } catch (e) {
+      // Non-fatal
+    }
+  }, []);
+
+  const stopOrderPolling = useCallback(() => {
+    if (pollTimerRef.current) {
+      clearTimeout(pollTimerRef.current);
+      pollTimerRef.current = null;
+    }
+  }, []);
+
+  const flashMessage = useCallback((msg) => {
+    setSuccessMessage(msg);
+    setTimeout(() => setSuccessMessage(''), 5000);
+  }, []);
+
+  /**
+   * Securely check and reconcile an order via GET /api/payments/order/:orderId/status
+   * with bounded exponential backoff for pending or interrupted-fulfillment states.
+   */
+  const reconcileOrderById = useCallback(
+    async (orderId, { attemptIndex = 0, autoPoll = false, silent = false } = {}) => {
+      if (!orderId) return;
+      stopOrderPolling();
+
+      if (!silent) {
+        setCheckingOrderStatus(true);
+      }
+
+      try {
+        const res = await paymentsApi.getOrderStatus(orderId);
+        const state = res?.lifecycleState || 'awaiting_payment';
+        const paymentObj = res?.payment || null;
+
+        if (paymentObj) {
+          setActiveOrderContext((prev) => ({
+            orderId,
+            receiptNumber: paymentObj.receiptNumber || prev?.receiptNumber || '',
+            planName: paymentObj.membershipPlan?.name || prev?.planName || 'Membership',
+            amount: paymentObj.amount ?? prev?.amount ?? 0,
+            startedAt: prev?.startedAt || Date.now(),
+          }));
+        }
+
+        if (state === 'paid_and_active') {
+          setCheckoutLifecycle('paid_and_active');
+          setCheckoutStatusDetail(
+            'Payment verified with Razorpay and your IronForge membership is active!'
+          );
+          clearStoredActiveOrder();
+          setActiveOrderContext(null);
+          flashMessage('Payment successful! Your IronForge membership is active.');
+          await Promise.all([loadMemberData(), loadPaymentHistory()]);
+          return;
+        }
+
+        if (state === 'activation_pending') {
+          setCheckoutLifecycle('activation_pending');
+          setCheckoutStatusDetail(
+            res?.recoveryInstructions ||
+              CHECKOUT_LIFECYCLE_META.activation_pending.detail
+          );
+          await loadPaymentHistory();
+          if (autoPoll && attemptIndex < POLL_BACKOFF_DELAYS_MS.length) {
+            pollTimerRef.current = setTimeout(() => {
+              reconcileOrderById(orderId, {
+                attemptIndex: attemptIndex + 1,
+                autoPoll: true,
+                silent: true,
+              });
+            }, POLL_BACKOFF_DELAYS_MS[attemptIndex]);
+          }
+          return;
+        }
+
+        if (state === 'payment_pending' || state === 'awaiting_payment') {
+          setCheckoutLifecycle(state === 'payment_pending' ? 'payment_pending' : 'payment_pending');
+          setCheckoutStatusDetail(CHECKOUT_LIFECYCLE_META.payment_pending.detail);
+          if (autoPoll && attemptIndex < POLL_BACKOFF_DELAYS_MS.length) {
+            pollTimerRef.current = setTimeout(() => {
+              reconcileOrderById(orderId, {
+                attemptIndex: attemptIndex + 1,
+                autoPoll: true,
+                silent: true,
+              });
+            }, POLL_BACKOFF_DELAYS_MS[attemptIndex]);
+          }
+          return;
+        }
+
+        if (state === 'payment_failed' || state === 'payment_cancelled' || state === 'payment_refunded') {
+          setCheckoutLifecycle(state);
+          setCheckoutStatusDetail(CHECKOUT_LIFECYCLE_META[state]?.detail || '');
+          clearStoredActiveOrder();
+          await loadPaymentHistory();
+        }
+      } catch (pollErr) {
+        if (!silent) {
+          setError(pollErr.message || 'Unable to check payment status right now.');
+        }
+      } finally {
+        if (!silent) {
+          setCheckingOrderStatus(false);
+        }
+      }
+    },
+    [clearStoredActiveOrder, flashMessage, loadMemberData, loadPaymentHistory, stopOrderPolling]
+  );
+
+  // Automatic recovery after page refresh or checkout closure
+  useEffect(() => {
+    if (autoReconciledInitialRef.current || loadingPayments) return;
+
+    let storedCtx = null;
+    try {
+      const raw = sessionStorage.getItem(ACTIVE_ORDER_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed?.orderId && Date.now() - Number(parsed.startedAt || 0) < 24 * 60 * 60 * 1000) {
+          storedCtx = parsed;
+        } else {
+          sessionStorage.removeItem(ACTIVE_ORDER_STORAGE_KEY);
+        }
+      }
+    } catch (e) {
+      // Ignore storage parse issue
+    }
+
+    if (storedCtx?.orderId) {
+      autoReconciledInitialRef.current = true;
+      setActiveOrderContext(storedCtx);
+      reconcileOrderById(storedCtx.orderId, { attemptIndex: 0, autoPoll: true, silent: true });
+      return;
+    }
+
+    // Also inspect loaded payment history for any paid-but-unfulfilled online order or very recent pending order
+    if (paymentsList && paymentsList.length > 0) {
+      const interruptedPaid = paymentsList.find(
+        (p) =>
+          p.status === 'paid' &&
+          p.fulfillmentStatus &&
+          p.fulfillmentStatus !== 'fulfilled' &&
+          p.razorpayOrderId &&
+          p.metadata?.gatewayVerified === true
+      );
+      const recentPending = paymentsList.find(
+        (p) =>
+          p.status === 'pending' &&
+          p.razorpayOrderId &&
+          Date.now() - new Date(p.createdAt || p.paymentDate).getTime() < 30 * 60 * 1000
+      );
+
+      const candidate = interruptedPaid || recentPending;
+      if (candidate?.razorpayOrderId) {
+        autoReconciledInitialRef.current = true;
+        setActiveOrderContext({
+          orderId: candidate.razorpayOrderId,
+          receiptNumber: candidate.receiptNumber || '',
+          planName: candidate.membershipPlan?.name || 'Membership',
+          amount: candidate.amount,
+          startedAt: Date.now(),
+        });
+        reconcileOrderById(candidate.razorpayOrderId, {
+          attemptIndex: 0,
+          autoPoll: Boolean(interruptedPaid),
+          silent: true,
+        });
+      }
+    }
+  }, [loadingPayments, paymentsList, reconcileOrderById]);
+
+  const isMethodDisabled = useCallback(
+    (methodId) => {
+      if (!gatewayConfig.available) return true;
+      if (gatewayConfig.verifiedByGateway && gatewayConfig.methods?.[methodId] === false) {
+        return true;
+      }
+      return false;
+    },
+    [gatewayConfig]
+  );
+
+  // Accessible roving keyboard navigation across the 5 payment options
+  const handlePaymentOptionKeyDown = (e, currentIndex) => {
+    const navigationKeys = ['ArrowRight', 'ArrowDown', 'ArrowLeft', 'ArrowUp', 'Home', 'End'];
+    if (!navigationKeys.includes(e.key)) return;
+    e.preventDefault();
+
+    const enabledIndices = CHECKOUT_PAYMENT_OPTIONS.map((opt, idx) =>
+      isMethodDisabled(opt.id) ? -1 : idx
+    ).filter((idx) => idx !== -1);
+
+    if (enabledIndices.length === 0) return;
+
+    let nextIdx = currentIndex;
+    const posInEnabled = enabledIndices.indexOf(currentIndex);
+
+    if (e.key === 'Home') {
+      nextIdx = enabledIndices[0];
+    } else if (e.key === 'End') {
+      nextIdx = enabledIndices[enabledIndices.length - 1];
+    } else if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
+      const nextPos = posInEnabled === -1 ? 0 : (posInEnabled + 1) % enabledIndices.length;
+      nextIdx = enabledIndices[nextPos];
+    } else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
+      const prevPos =
+        posInEnabled <= 0 ? enabledIndices.length - 1 : posInEnabled - 1;
+      nextIdx = enabledIndices[prevPos];
+    }
+
+    const nextOption = CHECKOUT_PAYMENT_OPTIONS[nextIdx];
+    if (nextOption) {
+      setSelectedPaymentMethod(nextOption.id);
+      const node = methodOptionRefs.current[nextOption.id];
+      if (node && typeof node.focus === 'function') {
+        node.focus();
+      }
+    }
+  };
+
   // Load Razorpay Checkout Script
   const loadRazorpayScript = () => {
     return new Promise((resolve) => {
@@ -374,29 +802,61 @@ export default function MemberDashboard() {
     });
   };
 
-  // Handle Online Payment via Official Razorpay Standard Checkout
+  // Handle Online Payment via Official Razorpay Standard Checkout (with synchronous duplicate-click lock)
   const handleInitiatePayment = async (planToBuy) => {
+    if (inFlightCheckoutRef.current || paymentProcessing) {
+      return;
+    }
+
     const targetPlan = planToBuy || selectedPlanForPurchase;
     if (!targetPlan) {
       setError('Please select a membership plan to continue.');
       return;
     }
 
+    if (isMethodDisabled(selectedPaymentMethod)) {
+      setError('The selected payment method is not currently available on the payment gateway.');
+      return;
+    }
+
+    inFlightCheckoutRef.current = true;
+    stopOrderPolling();
+
     try {
       setPaymentProcessing(true);
       setError('');
+      setCheckoutLifecycle('creating_order');
+      setCheckoutStatusDetail(CHECKOUT_LIFECYCLE_META.creating_order.detail);
+
+      // 1. Create order on backend first (authoritative DB pricing + preferred method validation)
+      const orderData = await paymentsApi.createOrder({
+        planId: targetPlan._id,
+        preferredMethod: selectedPaymentMethod,
+      });
+
+      const orderCtx = {
+        orderId: orderData.orderId,
+        receiptNumber: orderData.receiptNumber,
+        planName: orderData.plan?.name || targetPlan.name,
+        amount: orderData.amount,
+        startedAt: Date.now(),
+      };
+      persistActiveOrder(orderCtx);
+
+      setCheckoutLifecycle('opening_checkout');
+      setCheckoutStatusDetail(CHECKOUT_LIFECYCLE_META.opening_checkout.detail);
 
       const scriptLoaded = await loadRazorpayScript();
       if (!scriptLoaded) {
+        setCheckoutLifecycle('payment_failed');
+        setCheckoutStatusDetail('Could not load Razorpay Checkout script. Check your network connection and retry.');
         setError('Could not initialize Razorpay checkout script. Please check connection.');
         setPaymentProcessing(false);
+        inFlightCheckoutRef.current = false;
         return;
       }
 
-      // 1. Create order on backend (authoritative DB pricing)
-      const orderData = await paymentsApi.createOrder({ planId: targetPlan._id });
-
-      // 2. Open official Razorpay Standard Checkout (renders merchant-enabled Cards, UPI/Scan QR, Netbanking & Wallets natively)
+      // 2. Open official Razorpay Standard Checkout using supported config.display sequencing
       const options = {
         key: orderData.keyId,
         amount: orderData.amountInPaise,
@@ -404,6 +864,7 @@ export default function MemberDashboard() {
         name: 'IronForge Gym',
         description: `Membership - ${orderData.plan?.name || targetPlan.name}`,
         order_id: orderData.orderId,
+        ...(orderData.checkoutConfig ? { config: orderData.checkoutConfig } : {}),
         prefill: {
           name: dashboardData?.member?.user?.name || user?.name || '',
           email: dashboardData?.member?.user?.email || user?.email || '',
@@ -412,50 +873,116 @@ export default function MemberDashboard() {
         notes: {
           memberId: dashboardData?.member?._id,
           planId: targetPlan._id,
+          preferredMethod: selectedPaymentMethod,
         },
         theme: {
           color: '#ff4d00',
         },
         handler: async function (response) {
           try {
+            setCheckoutLifecycle('verifying_payment');
+            setCheckoutStatusDetail(CHECKOUT_LIFECYCLE_META.verifying_payment.detail);
+
             // 3. Server-side HMAC + authoritative Razorpay API verification & fulfillment
-            await paymentsApi.verifyPayment({
+            const verifyResult = await paymentsApi.verifyPayment({
               razorpay_order_id: response.razorpay_order_id,
               razorpay_payment_id: response.razorpay_payment_id,
               razorpay_signature: response.razorpay_signature,
             });
 
-            flashMessage('Payment confirmed & verified! Your membership is active.');
-            setRenewModalOpen(false);
-            await Promise.all([loadMemberData(), loadPaymentHistory()]);
+            if (verifyResult?.lifecycleState === 'activation_pending') {
+              setCheckoutLifecycle('activation_pending');
+              setCheckoutStatusDetail(CHECKOUT_LIFECYCLE_META.activation_pending.detail);
+              reconcileOrderById(response.razorpay_order_id, {
+                attemptIndex: 0,
+                autoPoll: true,
+                silent: true,
+              });
+            } else {
+              setCheckoutLifecycle('paid_and_active');
+              setCheckoutStatusDetail(CHECKOUT_LIFECYCLE_META.paid_and_active.detail);
+              clearStoredActiveOrder();
+              setActiveOrderContext(null);
+              flashMessage('Payment confirmed & verified! Your membership is active.');
+              await Promise.all([loadMemberData(), loadPaymentHistory()]);
+              setTimeout(() => {
+                setRenewModalOpen(false);
+              }, 1100);
+            }
           } catch (verifyErr) {
-            setError(verifyErr.message || 'Payment verification failed.');
+            // Verification endpoint may fail transiently if network dropped post-capture; trigger secure status reconciliation!
+            setError(verifyErr.message || 'Payment verification encountered an issue. Checking gateway status...');
+            await reconcileOrderById(response.razorpay_order_id || orderData.orderId, {
+              attemptIndex: 0,
+              autoPoll: true,
+              silent: false,
+            });
           } finally {
             setPaymentProcessing(false);
+            inFlightCheckoutRef.current = false;
           }
         },
         modal: {
-          ondismiss: function () {
+          ondismiss: async function () {
             setPaymentProcessing(false);
+            inFlightCheckoutRef.current = false;
+            try {
+              // First check if a UPI/Netbanking payment actually captured right before modal dismissal
+              const statusCheck = await paymentsApi.getOrderStatus(orderData.orderId);
+              if (statusCheck?.lifecycleState === 'paid_and_active') {
+                setCheckoutLifecycle('paid_and_active');
+                setCheckoutStatusDetail(CHECKOUT_LIFECYCLE_META.paid_and_active.detail);
+                clearStoredActiveOrder();
+                setActiveOrderContext(null);
+                flashMessage('Payment confirmed & verified! Your membership is active.');
+                await Promise.all([loadMemberData(), loadPaymentHistory()]);
+                return;
+              }
+              if (statusCheck?.lifecycleState === 'activation_pending' || statusCheck?.lifecycleState === 'payment_pending') {
+                setCheckoutLifecycle(statusCheck.lifecycleState);
+                setCheckoutStatusDetail(
+                  CHECKOUT_LIFECYCLE_META[statusCheck.lifecycleState]?.detail || ''
+                );
+                reconcileOrderById(orderData.orderId, {
+                  attemptIndex: 0,
+                  autoPoll: true,
+                  silent: true,
+                });
+                return;
+              }
+
+              await paymentsApi.cancelOrder(orderData.orderId);
+              setCheckoutLifecycle('payment_cancelled');
+              setCheckoutStatusDetail(CHECKOUT_LIFECYCLE_META.payment_cancelled.detail);
+              await loadPaymentHistory();
+            } catch (dismissErr) {
+              setCheckoutLifecycle('payment_cancelled');
+              setCheckoutStatusDetail(CHECKOUT_LIFECYCLE_META.payment_cancelled.detail);
+            }
           },
         },
       };
 
       const rzp = new window.Razorpay(options);
       rzp.on('payment.failed', function (failResp) {
-        setError(`Payment could not be completed: ${failResp.error?.description || 'Transaction failed'}`);
+        const failReason = failResp?.error?.description || 'Transaction was declined or failed.';
+        setCheckoutLifecycle('payment_failed');
+        setCheckoutStatusDetail(`Payment failed: ${failReason}`);
+        setError(`Payment could not be completed: ${failReason}`);
         setPaymentProcessing(false);
+        inFlightCheckoutRef.current = false;
       });
+
+      setCheckoutLifecycle('awaiting_payment');
+      setCheckoutStatusDetail(CHECKOUT_LIFECYCLE_META.awaiting_payment.detail);
       rzp.open();
     } catch (err) {
+      setCheckoutLifecycle('payment_failed');
+      setCheckoutStatusDetail(err.message || 'Unable to create secure payment order.');
       setError(err.message || 'Failed to initiate payment.');
       setPaymentProcessing(false);
+      inFlightCheckoutRef.current = false;
     }
-  };
-
-  const flashMessage = (msg) => {
-    setSuccessMessage(msg);
-    setTimeout(() => setSuccessMessage(''), 4000);
   };
 
   const handleCheckIn = async () => {
@@ -1796,6 +2323,63 @@ export default function MemberDashboard() {
             </div>
           </div>
 
+          {/* Persistent Recovery / Reconciliation Banner if an order is pending or activation is completing */}
+          {activeOrderContext?.orderId &&
+            checkoutLifecycle &&
+            ['payment_pending', 'activation_pending', 'payment_cancelled'].includes(checkoutLifecycle) && (
+              <div
+                className={`checkout-lifecycle-banner lifecycle-${CHECKOUT_LIFECYCLE_META[checkoutLifecycle]?.tone || 'info'}`}
+                style={{ marginBottom: '1.25rem' }}
+                role="status"
+                aria-live="polite"
+              >
+                <div className="checkout-lifecycle-main">
+                  <div className="checkout-lifecycle-icon">
+                    {CHECKOUT_LIFECYCLE_META[checkoutLifecycle]?.spinning ? (
+                      <Loader2 size={20} className="spin-icon" />
+                    ) : checkoutLifecycle === 'activation_pending' ? (
+                      <AlertCircle size={20} />
+                    ) : (
+                      <Clock size={20} />
+                    )}
+                  </div>
+                  <div>
+                    <div className="checkout-lifecycle-title">
+                      {CHECKOUT_LIFECYCLE_META[checkoutLifecycle]?.label}
+                    </div>
+                    <p className="checkout-lifecycle-desc">
+                      {checkoutStatusDetail || CHECKOUT_LIFECYCLE_META[checkoutLifecycle]?.detail}
+                    </p>
+                    <span className="checkout-lifecycle-order-ref">
+                      Order Ref: {activeOrderContext.orderId}
+                      {activeOrderContext.receiptNumber ? ` · Receipt: ${activeOrderContext.receiptNumber}` : ''}
+                    </span>
+                  </div>
+                </div>
+                <div className="checkout-lifecycle-actions">
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    icon={RefreshCw}
+                    disabled={checkingOrderStatus}
+                    onClick={() =>
+                      reconcileOrderById(activeOrderContext.orderId, {
+                        attemptIndex: 0,
+                        autoPoll: false,
+                        silent: false,
+                      })
+                    }
+                  >
+                    {checkingOrderStatus
+                      ? 'Checking...'
+                      : checkoutLifecycle === 'activation_pending'
+                      ? 'Retry Activation'
+                      : 'Check Payment Status'}
+                  </Button>
+                </div>
+              </div>
+            )}
+
           {/* 3 Billing Summary Metric Cards */}
           <div className="billing-stats-grid">
             <div className="billing-stat-box">
@@ -1877,26 +2461,55 @@ export default function MemberDashboard() {
                           </span>
                         </td>
                         <td>
-                          {pay.status === 'paid' ? (
-                            <Badge variant="primary" size="sm">Paid</Badge>
+                          {pay.status === 'paid' && pay.fulfillmentStatus && pay.fulfillmentStatus !== 'fulfilled' ? (
+                            <Badge variant="warning" size="sm">Activation Pending</Badge>
+                          ) : pay.status === 'paid' ? (
+                            <Badge variant="success" size="sm">Paid</Badge>
                           ) : pay.status === 'pending' ? (
                             <Badge variant="warning" size="sm">Pending</Badge>
+                          ) : pay.status === 'cancelled' ? (
+                            <Badge variant="outline" size="sm">Cancelled</Badge>
+                          ) : pay.status === 'refunded' ? (
+                            <Badge variant="secondary" size="sm">Refunded</Badge>
                           ) : (
                             <Badge variant="danger" size="sm">Failed</Badge>
                           )}
                         </td>
                         <td>
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            icon={Receipt}
-                            onClick={() => {
-                              setSelectedReceipt(pay);
-                              setReceiptModalOpen(true);
-                            }}
-                          >
-                            Receipt
-                          </Button>
+                          <div style={{ display: 'flex', gap: '0.35rem', alignItems: 'center', flexWrap: 'wrap' }}>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              icon={Receipt}
+                              onClick={() => {
+                                setSelectedReceipt(pay);
+                                setReceiptModalOpen(true);
+                              }}
+                            >
+                              Receipt
+                            </Button>
+                            {pay.razorpayOrderId &&
+                              (pay.status === 'pending' ||
+                                (pay.status === 'paid' &&
+                                  pay.fulfillmentStatus &&
+                                  pay.fulfillmentStatus !== 'fulfilled')) && (
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  icon={RefreshCw}
+                                  disabled={checkingOrderStatus}
+                                  onClick={() =>
+                                    reconcileOrderById(pay.razorpayOrderId, {
+                                      attemptIndex: 0,
+                                      autoPoll: false,
+                                      silent: false,
+                                    })
+                                  }
+                                >
+                                  Verify Status
+                                </Button>
+                              )}
+                          </div>
                         </td>
                       </tr>
                     ))}
@@ -2037,27 +2650,127 @@ export default function MemberDashboard() {
           </form>
         </Modal>
 
-        {/* RENEW / UPGRADE MEMBERSHIP MODAL (RAZORPAY INTEGRATION) */}
+        {/* RENEW / UPGRADE MEMBERSHIP MODAL (OFFICIAL RAZORPAY FIVE-METHOD CHECKOUT) */}
         <Modal
           isOpen={renewModalOpen}
-          onClose={() => setRenewModalOpen(false)}
-          title="Select Membership Plan & Checkout"
-          subtitle="Choose your preferred tier. Payment is securely processed via Razorpay."
+          onClose={() => {
+            if (!paymentProcessing) {
+              setRenewModalOpen(false);
+            }
+          }}
+          title="Select Membership Plan & Payment Method"
+          subtitle="Choose your membership tier and preferred payment option. Processed securely via official Razorpay Checkout."
           size="lg"
         >
-          <div>
-            <div className="plan-selector-grid">
+          <div className="checkout-modal-content">
+            {/* Gateway Availability Alert */}
+            {!gatewayConfig.loading && !gatewayConfig.available && (
+              <div className="checkout-lifecycle-banner lifecycle-danger" role="alert">
+                <div className="checkout-lifecycle-main">
+                  <div className="checkout-lifecycle-icon">
+                    <AlertCircle size={20} />
+                  </div>
+                  <div>
+                    <div className="checkout-lifecycle-title">Online Payment Gateway Unavailable</div>
+                    <p className="checkout-lifecycle-desc">
+                      {gatewayConfig.errorMessage ||
+                        'Online checkout is temporarily offline. Please try again later or complete payment at the IronForge front desk.'}
+                    </p>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Live Checkout Lifecycle State Banner */}
+            {checkoutLifecycle && CHECKOUT_LIFECYCLE_META[checkoutLifecycle] && (
+              <div
+                className={`checkout-lifecycle-banner lifecycle-${CHECKOUT_LIFECYCLE_META[checkoutLifecycle].tone}`}
+                role="status"
+                aria-live="polite"
+                data-testid="checkout-lifecycle-banner"
+              >
+                <div className="checkout-lifecycle-main">
+                  <div className="checkout-lifecycle-icon">
+                    {CHECKOUT_LIFECYCLE_META[checkoutLifecycle].spinning ? (
+                      <Loader2 size={20} className="spin-icon" />
+                    ) : checkoutLifecycle === 'paid_and_active' ? (
+                      <CheckCircle2 size={20} />
+                    ) : checkoutLifecycle === 'payment_failed' ? (
+                      <XCircle size={20} />
+                    ) : (
+                      <AlertCircle size={20} />
+                    )}
+                  </div>
+                  <div>
+                    <div className="checkout-lifecycle-title">
+                      {CHECKOUT_LIFECYCLE_META[checkoutLifecycle].label}
+                    </div>
+                    <p className="checkout-lifecycle-desc">
+                      {checkoutStatusDetail || CHECKOUT_LIFECYCLE_META[checkoutLifecycle].detail}
+                    </p>
+                    {activeOrderContext?.orderId && (
+                      <span className="checkout-lifecycle-order-ref">
+                        Order ID: {activeOrderContext.orderId}
+                        {activeOrderContext.receiptNumber ? ` · Receipt: ${activeOrderContext.receiptNumber}` : ''}
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                {activeOrderContext?.orderId &&
+                  ['payment_pending', 'activation_pending', 'payment_cancelled'].includes(checkoutLifecycle) && (
+                    <div className="checkout-lifecycle-actions">
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        icon={RefreshCw}
+                        disabled={checkingOrderStatus || paymentProcessing}
+                        onClick={() =>
+                          reconcileOrderById(activeOrderContext.orderId, {
+                            attemptIndex: 0,
+                            autoPoll: false,
+                            silent: false,
+                          })
+                        }
+                      >
+                        {checkingOrderStatus
+                          ? 'Checking...'
+                          : checkoutLifecycle === 'activation_pending'
+                          ? 'Retry Activation'
+                          : 'Check Status'}
+                      </Button>
+                    </div>
+                  )}
+              </div>
+            )}
+
+            {/* Step 1: Membership Tier Selector */}
+            <div className="checkout-step-heading-row">
+              <span className="checkout-step-pill">Step 1</span>
+              <h4 className="checkout-step-heading">Choose Membership Package</h4>
+            </div>
+
+            <div className="plan-selector-grid" role="radiogroup" aria-label="Membership Package Selection">
               {availablePlans.map((p) => {
                 const isSelected = selectedPlanForPurchase?._id === p._id;
                 return (
                   <div
                     key={p._id}
+                    role="radio"
+                    aria-checked={isSelected}
+                    tabIndex={0}
                     className={`plan-select-card ${isSelected ? 'selected' : ''}`}
-                    onClick={() => setSelectedPlanForPurchase(p)}
+                    onClick={() => !paymentProcessing && setSelectedPlanForPurchase(p)}
+                    onKeyDown={(e) => {
+                      if ((e.key === 'Enter' || e.key === ' ') && !paymentProcessing) {
+                        e.preventDefault();
+                        setSelectedPlanForPurchase(p);
+                      }
+                    }}
                   >
                     <div>
                       <div className="plan-select-card-header">
-                        <h4 style={{ fontSize: '1.2rem', fontWeight: 800, color: '#ffffff' }}>
+                        <h4 style={{ fontSize: '1.15rem', fontWeight: 800, color: '#ffffff' }}>
                           {p.name}
                         </h4>
                         {isSelected && (
@@ -2066,24 +2779,32 @@ export default function MemberDashboard() {
                           </Badge>
                         )}
                       </div>
-                      <p style={{ color: 'var(--text-muted)', fontSize: '0.85rem', margin: '0.4rem 0' }}>
+                      <p style={{ color: 'var(--text-muted)', fontSize: '0.84rem', margin: '0.35rem 0' }}>
                         {p.description || 'Full gym floor and amenity tier access.'}
                       </p>
                     </div>
 
                     <div>
-                      <div style={{ margin: '0.75rem 0' }}>
+                      <div style={{ margin: '0.65rem 0' }}>
                         <span className="plan-select-card-price">₹{p.price}</span>
-                        <span style={{ color: 'var(--text-muted)', fontSize: '0.85rem' }}>
+                        <span style={{ color: 'var(--text-muted)', fontSize: '0.84rem' }}>
                           {' '}
                           / {p.duration} {p.duration === 1 ? 'month' : 'months'}
                         </span>
                       </div>
 
-                      <ul style={{ fontSize: '0.82rem', color: 'var(--text-secondary)', display: 'flex', flexDirection: 'column', gap: '0.35rem' }}>
+                      <ul
+                        style={{
+                          fontSize: '0.8rem',
+                          color: 'var(--text-secondary)',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: '0.3rem',
+                        }}
+                      >
                         {p.features?.slice(0, 3).map((feat, idx) => (
                           <li key={idx} style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-                            <CheckCircle2 size={14} style={{ color: '#34d399', flexShrink: 0 }} />
+                            <CheckCircle2 size={13} style={{ color: '#34d399', flexShrink: 0 }} />
                             <span>{feat}</span>
                           </li>
                         ))}
@@ -2094,41 +2815,144 @@ export default function MemberDashboard() {
               })}
             </div>
 
+            {/* Step 2: Five Visually Distinct Payment Method Options */}
+            <div className="checkout-step-heading-row" style={{ marginTop: '1.35rem' }}>
+              <span className="checkout-step-pill">Step 2</span>
+              <h4 id="payment-methods-heading" className="checkout-step-heading">
+                Select Preferred Payment Method
+              </h4>
+            </div>
+
+            <div
+              className="payment-methods-grid"
+              role="radiogroup"
+              aria-labelledby="payment-methods-heading"
+            >
+              {CHECKOUT_PAYMENT_OPTIONS.map((opt, idx) => {
+                const IconComp = opt.icon;
+                const disabled = isMethodDisabled(opt.id);
+                const isSelected = selectedPaymentMethod === opt.id && !disabled;
+
+                let dynamicStatusText = opt.meta;
+                if (disabled) {
+                  dynamicStatusText = !gatewayConfig.available
+                    ? 'Gateway Offline'
+                    : 'Not Active on Merchant';
+                } else if (opt.id === 'netbanking' && gatewayConfig.methodDetails?.enabledBanksCount > 0) {
+                  dynamicStatusText = `${gatewayConfig.methodDetails.enabledBanksCount}+ Supported Banks`;
+                } else if (opt.id === 'wallet' && gatewayConfig.methodDetails?.enabledWallets?.length > 0) {
+                  dynamicStatusText = `${gatewayConfig.methodDetails.enabledWallets.length} Active Wallets`;
+                }
+
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    ref={(el) => {
+                      methodOptionRefs.current[opt.id] = el;
+                    }}
+                    role="radio"
+                    aria-checked={isSelected}
+                    aria-disabled={disabled || paymentProcessing}
+                    disabled={disabled || paymentProcessing}
+                    tabIndex={isSelected ? 0 : -1}
+                    data-method-id={opt.id}
+                    className={`payment-method-card ${isSelected ? 'selected' : ''} ${
+                      disabled ? 'disabled' : ''
+                    }`}
+                    onClick={() => {
+                      if (!disabled && !paymentProcessing) {
+                        setSelectedPaymentMethod(opt.id);
+                      }
+                    }}
+                    onKeyDown={(e) => handlePaymentOptionKeyDown(e, idx)}
+                  >
+                    <div className="payment-method-card-top">
+                      <div className={`payment-method-icon-box ${isSelected ? 'active' : ''}`}>
+                        <IconComp size={20} />
+                      </div>
+                      <div className="payment-method-radio-indicator" aria-hidden="true">
+                        {disabled ? (
+                          <span className="method-unavailable-pill">Unavailable</span>
+                        ) : isSelected ? (
+                          <span className="method-selected-dot">
+                            <Check size={12} />
+                          </span>
+                        ) : (
+                          <span className="method-unselected-ring" />
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="payment-method-card-body">
+                      <span className="payment-method-title">{opt.title}</span>
+                      <p className="payment-method-desc">{opt.description}</p>
+                    </div>
+
+                    <div className="payment-method-card-footer">
+                      <span className={`payment-method-meta ${disabled ? 'text-danger' : ''}`}>
+                        {dynamicStatusText}
+                      </span>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Accurate Gateway Instrument Guidance Note */}
+            <div className="checkout-gateway-disclosure">
+              <Info size={16} className="checkout-disclosure-icon" />
+              <span>
+                {selectedPaymentMethod === 'credit_card' || selectedPaymentMethod === 'debit_card' ? (
+                  <>
+                    <strong>Card Checkout Note:</strong> Razorpay Standard Checkout opens the unified{' '}
+                    <strong>Cards</strong> section first; Credit vs. Debit card subtype is verified
+                    authoritatively from your card issuer BIN upon capture.
+                  </>
+                ) : selectedPaymentMethod === 'upi' ? (
+                  <>
+                    <strong>UPI / Scan QR Note:</strong> Opens Razorpay&rsquo;s native UPI section first—supporting
+                    dynamic payment QR codes on desktop and installed UPI Intent apps where enabled on the merchant
+                    gateway.
+                  </>
+                ) : (
+                  <>
+                    <strong>Secure Gateway Processing:</strong> Opens official Razorpay Standard Checkout prioritized
+                    for <strong>{formatPaymentMethodLabel(selectedPaymentMethod)}</strong>. Membership activates only
+                    after server-side capture verification.
+                  </>
+                )}
+              </span>
+            </div>
+
+            {/* Authoritative Order Summary */}
             {selectedPlanForPurchase && (
-              <div
-                style={{
-                  background: 'rgba(255, 77, 0, 0.08)',
-                  border: '1px solid rgba(255, 77, 0, 0.25)',
-                  borderRadius: 'var(--radius-lg)',
-                  padding: '1rem 1.25rem',
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'center',
-                  marginTop: '1.25rem',
-                  flexWrap: 'wrap',
-                  gap: '0.75rem',
-                }}
-              >
+              <div className="checkout-order-summary-box" data-testid="authoritative-order-summary">
                 <div>
-                  <span style={{ fontSize: '0.78rem', fontWeight: 800, textTransform: 'uppercase', color: 'var(--primary)', display: 'block' }}>
-                    Authoritative Order Summary
+                  <span className="checkout-summary-eyebrow">
+                    Authoritative Membership Amount (INR)
                   </span>
-                  <span style={{ fontSize: '1.05rem', fontWeight: 700, color: '#ffffff' }}>
-                    {selectedPlanForPurchase.name} ({selectedPlanForPurchase.duration} Months Subscription)
+                  <span className="checkout-summary-plan-title">
+                    {selectedPlanForPurchase.name} ({selectedPlanForPurchase.duration}{' '}
+                    {selectedPlanForPurchase.duration === 1 ? 'Month' : 'Months'} Access)
+                  </span>
+                  <span className="checkout-summary-method-pref">
+                    Preferred Mode: <strong>{formatPaymentMethodLabel(selectedPaymentMethod)}</strong>
                   </span>
                 </div>
-                <div style={{ textAlign: 'right' }}>
-                  <span style={{ fontSize: '1.5rem', fontFamily: 'var(--font-heading)', fontWeight: 900, color: '#ffffff' }}>
-                    ₹{selectedPlanForPurchase.price}
+                <div className="checkout-summary-price-col">
+                  <span className="checkout-summary-amount">
+                    ₹{Number(selectedPlanForPurchase.price).toLocaleString('en-IN')} INR
                   </span>
-                  <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', display: 'block' }}>
-                    Standard Gateway Fee Included
+                  <span className="checkout-summary-subnote">
+                    <ShieldCheck size={13} style={{ display: 'inline', verticalAlign: '-2px', marginRight: '4px', color: '#34d399' }} />
+                    256-bit Encrypted Razorpay Checkout
                   </span>
                 </div>
               </div>
             )}
 
-            <div className="modal-actions-row" style={{ marginTop: '1.5rem' }}>
+            <div className="modal-actions-row checkout-modal-actions" style={{ marginTop: '1.35rem' }}>
               <Button
                 variant="ghost"
                 size="md"
@@ -2140,11 +2964,18 @@ export default function MemberDashboard() {
               <Button
                 variant="primary"
                 size="md"
-                icon={Zap}
+                icon={paymentProcessing ? Loader2 : Zap}
                 onClick={() => handleInitiatePayment(selectedPlanForPurchase)}
-                disabled={paymentProcessing || !selectedPlanForPurchase}
+                disabled={
+                  paymentProcessing ||
+                  !selectedPlanForPurchase ||
+                  !gatewayConfig.available ||
+                  isMethodDisabled(selectedPaymentMethod)
+                }
               >
-                {paymentProcessing ? 'Connecting to Razorpay...' : `Pay ₹${selectedPlanForPurchase?.price || 0} via Razorpay`}
+                {paymentProcessing
+                  ? CHECKOUT_LIFECYCLE_META[checkoutLifecycle]?.label || 'Processing...'
+                  : `Continue to Razorpay · ₹${selectedPlanForPurchase?.price || 0}`}
               </Button>
             </div>
           </div>

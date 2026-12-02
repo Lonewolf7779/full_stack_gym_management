@@ -13,10 +13,20 @@ const {
   getValidatedWebhookSecret,
   createRazorpayGatewayOrder,
   fetchRazorpayGatewayPayment,
+  fetchRazorpayOrderPayments,
+  fetchMerchantPaymentCapabilities,
 } = require('../services/razorpayGateway');
 
 const HEX_SHA256_REGEX = /^[0-9a-f]{64}$/i;
 const LEASE_DURATION_MS = 30 * 1000;
+
+const SUPPORTED_CHECKOUT_METHODS = Object.freeze([
+  'credit_card',
+  'debit_card',
+  'upi',
+  'netbanking',
+  'wallet',
+]);
 
 // Test-only fulfillment failure injection hook (strictly inert outside NODE_ENV === 'test')
 let fulfillmentTestHook = null;
@@ -27,23 +37,62 @@ const setFulfillmentTestHook = (fn) => {
   fulfillmentTestHook = typeof fn === 'function' ? fn : null;
 };
 
-// Cached topology check for MongoDB multi-document transaction support
-let cachedTransactionSupport = null;
+// Connection-keyed topology check for MongoDB multi-document transaction support
+let cachedTxSupport = {
+  connectionKey: null,
+  supported: null,
+};
+
+const resetTransactionSupportCache = () => {
+  cachedTxSupport = { connectionKey: null, supported: null };
+};
+
 const checkMongoTransactionSupport = async () => {
-  if (cachedTransactionSupport !== null) {
-    return cachedTransactionSupport;
-  }
   try {
-    if (!mongoose.connection || mongoose.connection.readyState !== 1) {
+    if (!mongoose.connection || mongoose.connection.readyState !== 1 || !mongoose.connection.db) {
       return false;
     }
+
+    const currentKey = `${mongoose.connection.host || 'local'}:${mongoose.connection.port || 0}/${mongoose.connection.name || 'db'}`;
+    if (cachedTxSupport.connectionKey === currentKey && cachedTxSupport.supported !== null) {
+      return cachedTxSupport.supported;
+    }
+
     const hello = await mongoose.connection.db.admin().command({ hello: 1 });
-    cachedTransactionSupport = Boolean(hello && (hello.setName || hello.msg === 'isdbgrid'));
-    return cachedTransactionSupport;
+    const supported = Boolean(hello && (hello.setName || hello.msg === 'isdbgrid'));
+    cachedTxSupport = {
+      connectionKey: currentKey,
+      supported,
+    };
+    return supported;
   } catch (err) {
-    cachedTransactionSupport = false;
     return false;
   }
+};
+
+/**
+ * Build official Razorpay Standard Checkout `config.display` sequencing native instruments
+ * so the user's selected category opens first with ZERO duplicated Cards tabs and ZERO invented fields.
+ */
+const buildRazorpayCheckoutDisplayConfig = (preferredMethod = 'upi') => {
+  const sequenceMap = {
+    credit_card: ['card', 'upi', 'netbanking', 'wallet'],
+    debit_card: ['card', 'upi', 'netbanking', 'wallet'],
+    upi: ['upi', 'card', 'netbanking', 'wallet'],
+    netbanking: ['netbanking', 'upi', 'card', 'wallet'],
+    wallet: ['wallet', 'upi', 'card', 'netbanking'],
+  };
+
+  const sequence = sequenceMap[preferredMethod] || sequenceMap.upi;
+
+  return {
+    display: {
+      sequence,
+      preferences: {
+        show_default_blocks: true,
+      },
+    },
+  };
 };
 
 /**
@@ -96,6 +145,22 @@ const generateReceiptNumber = (prefix = 'REC') => {
 };
 
 /**
+ * Map a Payment document into a clear, deterministic user-facing lifecycle state.
+ */
+const computePaymentLifecycleState = (payment) => {
+  if (!payment) return 'unknown';
+  if (payment.status === 'paid') {
+    return payment.fulfillmentStatus === 'fulfilled'
+      ? 'paid_and_active'
+      : 'activation_pending';
+  }
+  if (payment.status === 'refunded') return 'payment_refunded';
+  if (payment.status === 'cancelled') return 'payment_cancelled';
+  if (payment.status === 'failed') return 'payment_failed';
+  return 'awaiting_payment';
+};
+
+/**
  * Validate an authoritative gateway payment entity against the local Payment record.
  * Throws a 400 validation error on any mismatch without mutating local Payment state.
  */
@@ -117,7 +182,11 @@ const validateAuthoritativeGatewayPayment = ({
     throw err;
   }
 
-  if (!gatewayPayment.order_id || gatewayPayment.order_id !== localPayment.razorpayOrderId || gatewayPayment.order_id !== expectedOrderId) {
+  if (
+    !gatewayPayment.order_id ||
+    gatewayPayment.order_id !== localPayment.razorpayOrderId ||
+    gatewayPayment.order_id !== expectedOrderId
+  ) {
     const err = new Error('Gateway payment order ID does not match authoritative order.');
     err.statusCode = 400;
     throw err;
@@ -147,7 +216,7 @@ const validateAuthoritativeGatewayPayment = ({
   }
 
   if (Number(gatewayPayment.amount_refunded || 0) > 0 || gatewayPayment.refund_status) {
-    const err = new Error('Refunded payments cannot activate memberships.');
+    const err = new Error('Refunded or partially refunded payments cannot activate memberships.');
     err.statusCode = 400;
     throw err;
   }
@@ -166,7 +235,7 @@ const ensurePaymentFulfilled = async (paymentDocOrId) => {
   const now = new Date();
   const lockExpiry = new Date(now.getTime() + LEASE_DURATION_MS);
 
-  // Attempt to acquire exclusive fulfillment lease
+  // Attempt to acquire exclusive fulfillment lease (automatically steals expired leases)
   let claimedPayment = await Payment.findOneAndUpdate(
     {
       _id: paymentId,
@@ -202,10 +271,13 @@ const ensurePaymentFulfilled = async (paymentDocOrId) => {
       if (current.fulfillmentStatus === 'failed') {
         break;
       }
+      if (current.fulfillmentLockUntil && current.fulfillmentLockUntil <= new Date()) {
+        break;
+      }
       await new Promise((r) => setTimeout(r, 100));
     }
 
-    // Re-attempt lease acquisition once if peer failed or released lock
+    // Re-attempt lease acquisition once if peer failed or lease expired
     const retryNow = new Date();
     claimedPayment = await Payment.findOneAndUpdate(
       {
@@ -395,6 +467,7 @@ const ensurePaymentFulfilled = async (paymentDocOrId) => {
       payment: finalizedPayment,
       member: populatedMember,
       alreadyFulfilled: false,
+      usedTransaction: useTransactions,
     };
   } catch (err) {
     const safeErrorMsg = err?.message || 'Membership fulfillment failed.';
@@ -415,7 +488,7 @@ const ensurePaymentFulfilled = async (paymentDocOrId) => {
 
 /**
  * Shared atomic confirmation + fulfillment pipeline for verified gateway payments
- * (used by both verifyPayment and handleWebhook).
+ * (used by verifyPayment, handleWebhook, and getOrderStatusAndReconcile).
  */
 const confirmAndFulfillGatewayPayment = async ({
   localPayment,
@@ -448,7 +521,8 @@ const confirmAndFulfillGatewayPayment = async ({
   const wasAlreadyPaidAndFulfilled =
     localPayment.status === 'paid' &&
     localPayment.fulfillmentStatus === 'fulfilled' &&
-    localPayment.razorpayPaymentId === gatewayPayment.id;
+    localPayment.razorpayPaymentId === gatewayPayment.id &&
+    localPayment.metadata?.gatewayVerified === true;
 
   if (wasAlreadyPaidAndFulfilled) {
     const currentMember = await Member.findById(localPayment.member).populate('membershipPlan');
@@ -466,10 +540,13 @@ const confirmAndFulfillGatewayPayment = async ({
 
   let paidPayment;
   try {
+    // Allow 'cancelled' -> 'paid' ONLY when validateAuthoritativeGatewayPayment has proven a real
+    // captured non-refunded payment settled on this exact Razorpay order (e.g. user dismissed modal while UPI settled).
+    // 'refunded' is strictly excluded.
     paidPayment = await Payment.findOneAndUpdate(
       {
         _id: localPayment._id,
-        status: { $in: ['pending', 'failed', 'paid'] },
+        status: { $in: ['pending', 'failed', 'cancelled', 'paid'] },
         $or: [
           { razorpayPaymentId: { $exists: false } },
           { razorpayPaymentId: null },
@@ -485,11 +562,14 @@ const confirmAndFulfillGatewayPayment = async ({
           paidAt: localPayment.paidAt || gatewayCreatedAt,
           metadata: {
             ...(localPayment.metadata || {}),
+            gatewayVerified: true,
+            verificationSource: 'razorpay_api',
             gatewayMethod: gatewayPayment.method || null,
             gatewayCardType: gatewayPayment.card?.type || null,
             gatewayCardNetwork: gatewayPayment.card?.network || null,
             gatewayBank: gatewayPayment.bank || null,
             gatewayWallet: gatewayPayment.wallet || null,
+            gatewayVpa: gatewayPayment.vpa || null,
             gatewayAmountInPaise: Number(gatewayPayment.amount),
             gatewayCurrency: String(gatewayPayment.currency || 'INR').toUpperCase(),
             gatewayVerifiedAt: new Date().toISOString(),
@@ -535,15 +615,21 @@ const fulfillMembership = async (payment) => {
 
 /**
  * @route   GET /api/payments/config
- * @desc    Get public Razorpay configuration (Key ID only - NEVER secrets; fails closed if unconfigured)
+ * @desc    Get public Razorpay configuration & sanitized merchant payment method availability
  * @access  Public / Authenticated
  */
 const getPaymentConfig = async (req, res) => {
   try {
     const keyId = getValidatedPublicKeyId();
+    const capabilities = await fetchMerchantPaymentCapabilities();
     return successResponse(res, 'Payment configuration retrieved', {
       keyId,
       currency: 'INR',
+      mode: capabilities.mode,
+      verifiedByGateway: capabilities.verifiedByGateway,
+      methods: capabilities.methods,
+      methodDetails: capabilities.details,
+      supportedOptions: SUPPORTED_CHECKOUT_METHODS,
     });
   } catch (error) {
     const status = error.statusCode || 503;
@@ -558,14 +644,56 @@ const getPaymentConfig = async (req, res) => {
  */
 const createRazorpayOrder = async (req, res) => {
   try {
-    const { planId, memberId } = req.body;
+    const { planId, memberId, preferredMethod } = req.body || {};
 
     if (req.user.status === 'inactive') {
       return errorResponse(res, 'Your account is inactive. Payment initiation is disabled.', null, 403);
     }
 
+    // Validate preferredMethod if supplied (never trust invented payment instruments)
+    let normalizedPreference = 'upi';
+    if (preferredMethod !== undefined && preferredMethod !== null && preferredMethod !== '') {
+      const candidate = String(preferredMethod).trim().toLowerCase();
+      if (!SUPPORTED_CHECKOUT_METHODS.includes(candidate)) {
+        return errorResponse(
+          res,
+          `Unsupported checkout payment option '${preferredMethod}'. Supported options: ${SUPPORTED_CHECKOUT_METHODS.join(', ')}`,
+          null,
+          400
+        );
+      }
+      normalizedPreference = candidate;
+    }
+
     // Validate gateway credentials up front before DB writes
     const keyId = getValidatedPublicKeyId();
+    const capabilities = await fetchMerchantPaymentCapabilities();
+
+    // If gateway capabilities were authoritatively verified and the selected instrument is disabled on merchant account, fail cleanly
+    if (
+      capabilities.verifiedByGateway &&
+      capabilities.methods &&
+      capabilities.methods[normalizedPreference] === false
+    ) {
+      return errorResponse(
+        res,
+        'The selected payment method is not currently enabled on the payment gateway. Please choose another available payment option.',
+        null,
+        400
+      );
+    }
+
+    // Never fabricate gateway availability: if capabilities could not be verified
+    // (gateway methods lookup failed), fail closed rather than offering
+    // potentially-disabled instruments to the customer.
+    if (!capabilities.verifiedByGateway) {
+      return errorResponse(
+        res,
+        'Payment gateway capability verification is currently unavailable. Please try again shortly.',
+        null,
+        503
+      );
+    }
 
     let member = null;
     if (req.user.role === 'member') {
@@ -599,7 +727,12 @@ const createRazorpayOrder = async (req, res) => {
     // Authoritative Price from DB - Ignore any client-supplied amount or paymentMethod
     const authoritativeAmount = Number(plan.price);
     const amountInPaise = Math.round(authoritativeAmount * 100);
-    if (!Number.isFinite(authoritativeAmount) || authoritativeAmount <= 0 || !Number.isInteger(amountInPaise) || amountInPaise <= 0) {
+    if (
+      !Number.isFinite(authoritativeAmount) ||
+      authoritativeAmount <= 0 ||
+      !Number.isInteger(amountInPaise) ||
+      amountInPaise <= 0
+    ) {
       return errorResponse(res, 'Authoritative plan price is invalid and must be greater than 0', null, 400);
     }
 
@@ -614,6 +747,7 @@ const createRazorpayOrder = async (req, res) => {
         memberId: member._id.toString(),
         planId: plan._id.toString(),
         userId: req.user._id.toString(),
+        preferredMethod: normalizedPreference,
       },
     });
 
@@ -623,7 +757,7 @@ const createRazorpayOrder = async (req, res) => {
       membershipPlan: plan._id,
       amount: authoritativeAmount,
       currency: 'INR',
-      paymentMethod: 'razorpay',
+      paymentMethod: 'razorpay', // Actual instrument is determined strictly after gateway capture
       status: 'pending',
       fulfillmentStatus: 'unfulfilled',
       purpose: isRenewal ? 'renewal' : 'membership',
@@ -632,7 +766,14 @@ const createRazorpayOrder = async (req, res) => {
       paymentDate: new Date(),
       notes: `Online checkout order created for ${plan.name} (₹${authoritativeAmount})`,
       recordedBy: req.user._id,
+      metadata: {
+        preferredMethod: normalizedPreference,
+        gatewayVerified: false,
+        verificationSource: 'pending_gateway',
+      },
     });
+
+    const checkoutConfig = buildRazorpayCheckoutDisplayConfig(normalizedPreference);
 
     return successResponse(
       res,
@@ -645,6 +786,8 @@ const createRazorpayOrder = async (req, res) => {
         keyId,
         receiptNumber,
         paymentId: payment._id,
+        preferredMethod: normalizedPreference,
+        checkoutConfig,
         plan: {
           id: plan._id,
           name: plan.name,
@@ -728,16 +871,18 @@ const verifyPayment = async (req, res) => {
       );
     }
 
-    // Fast-path idempotency ONLY if already paid AND durably fulfilled with the exact same payment ID
+    // Fast-path idempotency ONLY if already paid, gateway-verified, AND durably fulfilled with the exact same payment ID
     if (
       payment.status === 'paid' &&
       payment.fulfillmentStatus === 'fulfilled' &&
-      payment.razorpayPaymentId === trimmedPaymentId
+      payment.razorpayPaymentId === trimmedPaymentId &&
+      payment.metadata?.gatewayVerified === true
     ) {
       const currentMember = await Member.findById(payment.member).populate('membershipPlan');
       return successResponse(res, 'Payment has already been verified and processed', {
         payment: payment.toReceiptJSON(),
         member: currentMember,
+        lifecycleState: 'paid_and_active',
         alreadyProcessed: true,
       });
     }
@@ -779,6 +924,7 @@ const verifyPayment = async (req, res) => {
       {
         payment: result.payment.toReceiptJSON(),
         member: result.member,
+        lifecycleState: computePaymentLifecycleState(result.payment),
         ...(result.alreadyProcessed ? { alreadyProcessed: true } : {}),
       }
     );
@@ -798,6 +944,266 @@ const verifyPayment = async (req, res) => {
 };
 
 /**
+ * @route   GET /api/payments/order/:orderId/status
+ * @desc    Secure authenticated payment status & interrupted-fulfillment / delayed-capture reconciliation endpoint
+ * @access  Protected (Member [own] / Admin)
+ */
+const getOrderStatusAndReconcile = async (req, res) => {
+  try {
+    const rawOrderId = req.params.orderId;
+    if (typeof rawOrderId !== 'string' || !rawOrderId.trim() || rawOrderId.trim().length > 80) {
+      return errorResponse(res, 'Valid Razorpay Order ID is required.', null, 400);
+    }
+    const trimmedOrderId = rawOrderId.trim();
+
+    let payment = await Payment.findOne({ razorpayOrderId: trimmedOrderId }).populate(
+      'membershipPlan',
+      'name duration price'
+    );
+
+    if (!payment) {
+      return errorResponse(res, 'Payment order not found.', null, 404);
+    }
+
+    // Strict ownership enforcement (Member can ONLY inspect their own order)
+    if (req.user.role === 'member') {
+      const currentMember = await Member.findOne({ user: req.user._id });
+      if (!currentMember || payment.member.toString() !== currentMember._id.toString()) {
+        return errorResponse(res, 'Unauthorized to inspect payment status for another athlete.', null, 403);
+      }
+    } else if (req.user.role !== 'admin') {
+      return errorResponse(res, 'Forbidden role for payment status inspection.', null, 403);
+    }
+
+    // Case 1: Already paid AND fulfilled -> return authoritative state immediately
+    if (payment.status === 'paid' && payment.fulfillmentStatus === 'fulfilled') {
+      const member = await Member.findById(payment.member).populate('membershipPlan');
+      return successResponse(res, 'Payment is confirmed and membership is active.', {
+        lifecycleState: 'paid_and_active',
+        payment: payment.toReceiptJSON(),
+        member,
+      });
+    }
+
+    // Case 2: Payment is already marked 'paid', but fulfillment was interrupted ('unfulfilled', 'failed', or expired 'processing')
+    if (payment.status === 'paid' && payment.fulfillmentStatus !== 'fulfilled') {
+      if (payment.metadata?.gatewayVerified === true) {
+        try {
+          const fulfilled = await ensurePaymentFulfilled(payment);
+          const refreshed = await Payment.findById(fulfilled.payment._id).populate(
+            'membershipPlan',
+            'name duration price'
+          );
+          return successResponse(res, 'Membership activation completed successfully.', {
+            lifecycleState: 'paid_and_active',
+            recoveredFulfillment: true,
+            payment: refreshed.toReceiptJSON(),
+            member: fulfilled.member,
+          });
+        } catch (fulfillErr) {
+          const latestPayment = await Payment.findById(payment._id).populate(
+            'membershipPlan',
+            'name duration price'
+          );
+          return successResponse(
+            res,
+            'Payment received, membership activation pending. Automatic retry is available.',
+            {
+              lifecycleState: 'activation_pending',
+              recoveryInstructions:
+                'Your payment has been verified as captured. Membership activation is being retried automatically; click Check Payment Status in a few seconds or share your Receipt # with support if this persists.',
+              payment: latestPayment.toReceiptJSON(),
+            }
+          );
+        }
+      }
+
+      // Legacy unverified paid record: never blindly auto-fulfill without gateway proof
+      return successResponse(res, 'Payment record requires administrative verification.', {
+        lifecycleState: 'activation_pending',
+        payment: payment.toReceiptJSON(),
+      });
+    }
+
+    // Case 3: Refunded order
+    if (payment.status === 'refunded') {
+      return successResponse(res, 'Payment was refunded.', {
+        lifecycleState: 'payment_refunded',
+        payment: payment.toReceiptJSON(),
+      });
+    }
+
+    // Case 4: Local order is 'pending', 'cancelled', or 'failed' -> Reconcile against Razorpay Orders API
+    // Handles cases where user paid via UPI Intent / Netbanking, closed the browser before callback, and webhook was delayed.
+    let gatewaySawPendingAttempt = false;
+    let gatewaySawOnlyFailedAttempts = false;
+
+    try {
+      const orderPayments = await fetchRazorpayOrderPayments(trimmedOrderId);
+      if (Array.isArray(orderPayments) && orderPayments.length > 0) {
+        const capturedAttempt = orderPayments.find(
+          (item) =>
+            item &&
+            typeof item.id === 'string' &&
+            String(item.status || '').toLowerCase() === 'captured' &&
+            item.captured !== false &&
+            Number(item.amount_refunded || 0) === 0
+        );
+
+        if (capturedAttempt) {
+          const fullGatewayPayment = await fetchRazorpayGatewayPayment(capturedAttempt.id);
+          validateAuthoritativeGatewayPayment({
+            gatewayPayment: fullGatewayPayment,
+            localPayment: payment,
+            expectedOrderId: trimmedOrderId,
+            expectedPaymentId: capturedAttempt.id,
+          });
+
+          try {
+            const reconciled = await confirmAndFulfillGatewayPayment({
+              localPayment: payment,
+              gatewayPayment: fullGatewayPayment,
+              sourceNote: 'Reconciled via server-side Razorpay Order Payments lookup',
+            });
+            const populatedPayment = await Payment.findById(reconciled.payment._id).populate(
+              'membershipPlan',
+              'name duration price'
+            );
+            return successResponse(res, 'Payment confirmed via gateway reconciliation. Membership activated!', {
+              lifecycleState: 'paid_and_active',
+              reconciledFromGateway: true,
+              payment: populatedPayment.toReceiptJSON(),
+              member: reconciled.member,
+            });
+          } catch (confirmOrFulfillErr) {
+            const refreshedAfterAttempt = await Payment.findById(payment._id).populate(
+              'membershipPlan',
+              'name duration price'
+            );
+            if (refreshedAfterAttempt && refreshedAfterAttempt.status === 'paid') {
+              return successResponse(
+                res,
+                'Payment received, membership activation pending.',
+                {
+                  lifecycleState: 'activation_pending',
+                  recoveryInstructions:
+                    'Your payment is confirmed with Razorpay, and membership activation is pending retry. Click Check Payment Status shortly to complete activation.',
+                  payment: refreshedAfterAttempt.toReceiptJSON(),
+                }
+              );
+            }
+          }
+        } else {
+          const hasAuthorizedOrCreated = orderPayments.some((item) =>
+            ['authorized', 'created'].includes(String(item?.status || '').toLowerCase())
+          );
+          const allFailed =
+            orderPayments.length > 0 &&
+            orderPayments.every((item) => String(item?.status || '').toLowerCase() === 'failed');
+
+          gatewaySawPendingAttempt = hasAuthorizedOrCreated;
+          gatewaySawOnlyFailedAttempts = allFailed;
+        }
+      }
+    } catch (gatewayPollErr) {
+      // Non-fatal during status poll: return current durable local state without falsely claiming success
+    }
+
+    if (gatewaySawPendingAttempt) {
+      return successResponse(
+        res,
+        'Payment pending confirmation from your bank or UPI app.',
+        {
+          lifecycleState: 'payment_pending',
+          payment: payment.toReceiptJSON(),
+        }
+      );
+    }
+
+    if (gatewaySawOnlyFailedAttempts && payment.status === 'pending') {
+      const failedDoc = await Payment.findOneAndUpdate(
+        { _id: payment._id, status: 'pending' },
+        {
+          $set: {
+            status: 'failed',
+            notes: `${payment.notes ? `${payment.notes} | ` : ''}Payment attempt failed on gateway`,
+          },
+        },
+        { new: true }
+      ).populate('membershipPlan', 'name duration price');
+      if (failedDoc) payment = failedDoc;
+    }
+
+    const finalState = computePaymentLifecycleState(payment);
+    return successResponse(res, `Order status: ${finalState}`, {
+      lifecycleState: finalState,
+      payment: payment.toReceiptJSON(),
+    });
+  } catch (error) {
+    return errorResponse(res, 'Error checking payment order status.', null, 500);
+  }
+};
+
+/**
+ * @route   POST /api/payments/order/:orderId/cancel
+ * @desc    Record user dismissal/cancellation of a still-pending checkout order (never overwrites settled payments)
+ * @access  Protected (Member [own] / Admin)
+ */
+const cancelPendingOrder = async (req, res) => {
+  try {
+    const rawOrderId = req.params.orderId;
+    if (typeof rawOrderId !== 'string' || !rawOrderId.trim() || rawOrderId.trim().length > 80) {
+      return errorResponse(res, 'Valid Razorpay Order ID is required.', null, 400);
+    }
+    const trimmedOrderId = rawOrderId.trim();
+
+    const payment = await Payment.findOne({ razorpayOrderId: trimmedOrderId }).populate(
+      'membershipPlan',
+      'name duration price'
+    );
+    if (!payment) {
+      return errorResponse(res, 'Payment order not found.', null, 404);
+    }
+
+    if (req.user.role === 'member') {
+      const currentMember = await Member.findOne({ user: req.user._id });
+      if (!currentMember || payment.member.toString() !== currentMember._id.toString()) {
+        return errorResponse(res, 'Unauthorized to cancel payment belonging to another athlete.', null, 403);
+      }
+    }
+
+    // Never cancel an order that has already settled!
+    if (payment.status === 'paid') {
+      return successResponse(res, 'Payment was already completed.', {
+        lifecycleState: computePaymentLifecycleState(payment),
+        payment: payment.toReceiptJSON(),
+      });
+    }
+
+    const cancelled = await Payment.findOneAndUpdate(
+      { _id: payment._id, status: 'pending' },
+      {
+        $set: {
+          status: 'cancelled',
+          notes: payment.notes?.includes('Checkout cancelled by user')
+            ? payment.notes
+            : `${payment.notes ? `${payment.notes} | ` : ''}Checkout cancelled by user`,
+        },
+      },
+      { new: true }
+    ).populate('membershipPlan', 'name duration price');
+
+    const latest = cancelled || payment;
+    return successResponse(res, 'Checkout cancelled.', {
+      lifecycleState: computePaymentLifecycleState(latest),
+      payment: latest.toReceiptJSON(),
+    });
+  } catch (error) {
+    return errorResponse(res, 'Error updating cancelled order status.', null, 500);
+  }
+};
+
+/**
  * @route   POST /api/payments/confirm-upi-qr
  * @desc    Disabled insecure client-side UPI/QR confirmation endpoint (CRITICAL-002 remediation)
  * @access  Protected (Member / Admin)
@@ -812,9 +1218,28 @@ const rejectUnverifiedUpiConfirmation = async (req, res) => {
 };
 
 /**
+ * Poll briefly when a duplicate webhook event arrives while the primary worker holds an active lease.
+ * Never returns HTTP 200 unless the event actually reaches 'processed' or 'ignored'.
+ */
+const waitForInFlightWebhookEvent = async (eventId) => {
+  for (let i = 0; i < 12; i++) {
+    await new Promise((r) => setTimeout(r, 100));
+    const check = await WebhookEvent.findOne({ eventId });
+    if (!check) return null;
+    if (check.status === 'processed' || check.status === 'ignored') {
+      return check;
+    }
+    if (check.status === 'failed') {
+      return check;
+    }
+  }
+  return WebhookEvent.findOne({ eventId });
+};
+
+/**
  * @route   POST /api/payments/webhook
  * @desc    Razorpay Webhook Handler with raw-body signature validation, gateway verification, and post-commit idempotency
- * @access  Public (Cryptographically Signature Verified)
+ * @access  Public (Cryptographically Signature Verified — Exempt from IP rate limiting)
  */
 const handleWebhook = async (req, res) => {
   let claimedEventId = null;
@@ -862,9 +1287,21 @@ const handleWebhook = async (req, res) => {
         existingEvent.processingLockUntil &&
         existingEvent.processingLockUntil > now
       ) {
-        return successResponse(res, 'Webhook event is currently being processed (idempotent)', {
-          eventId,
-        });
+        const settled = await waitForInFlightWebhookEvent(eventId);
+        if (settled && (settled.status === 'processed' || settled.status === 'ignored')) {
+          return successResponse(res, 'Webhook event already processed (idempotent)', {
+            eventId,
+            alreadyProcessed: true,
+          });
+        }
+        // Primary worker has not finished or failed: signal retryable 409 so Razorpay retries if primary worker crashed!
+        res.setHeader('Retry-After', '5');
+        return errorResponse(
+          res,
+          'Webhook event is currently being processed; retry if unconfirmed.',
+          null,
+          409
+        );
       }
 
       // Re-claim failed or expired-lease webhook event for retry recovery
@@ -890,14 +1327,20 @@ const handleWebhook = async (req, res) => {
         claimedEventId = eventId;
       } catch (dupErr) {
         if (dupErr.code === 11000) {
-          const raced = await WebhookEvent.findOne({ eventId });
-          if (raced && (raced.status === 'processed' || raced.status === 'ignored')) {
+          const settled = await waitForInFlightWebhookEvent(eventId);
+          if (settled && (settled.status === 'processed' || settled.status === 'ignored')) {
             return successResponse(res, 'Webhook event already processed (idempotent)', {
               eventId,
               alreadyProcessed: true,
             });
           }
-          return successResponse(res, 'Webhook event duplicate ignored (idempotent)', { eventId });
+          res.setHeader('Retry-After', '5');
+          return errorResponse(
+            res,
+            'Webhook event duplicate arrived while primary delivery is still in progress.',
+            null,
+            409
+          );
         }
         throw dupErr;
       }
@@ -989,6 +1432,116 @@ const handleWebhook = async (req, res) => {
             },
           }
         );
+      }
+
+      await WebhookEvent.findOneAndUpdate(
+        { eventId: claimedEventId },
+        {
+          $set: {
+            status: 'processed',
+            processedAt: new Date(),
+            processingLockUntil: null,
+            lastError: null,
+          },
+        }
+      );
+    } else if (
+      eventType === 'refund.processed' ||
+      eventType === 'refund.created' ||
+      eventType === 'payment.refunded'
+    ) {
+      const refundEntity = payload?.refund?.entity;
+      const paymentEntity = payload?.payment?.entity;
+      const paymentId =
+        (typeof refundEntity?.payment_id === 'string' && refundEntity.payment_id.trim()) ||
+        (typeof paymentEntity?.id === 'string' && paymentEntity.id.trim()) ||
+        '';
+
+      if (paymentId) {
+        const localPayment = await Payment.findOne({ razorpayPaymentId: paymentId });
+        if (localPayment) {
+          // Verify refund state authoritatively via Razorpay Payments API
+          const gatewayPayment = await fetchRazorpayGatewayPayment(paymentId);
+
+          // Reject inconsistent gateway data: currency and order identity must match the local record.
+          const gatewayCurrency = String(gatewayPayment.currency || 'INR').toUpperCase();
+          const localCurrency = String(localPayment.currency || 'INR').toUpperCase();
+          if (gatewayCurrency !== localCurrency) {
+            const curErr = new Error('Refunded payment currency does not match local record.');
+            curErr.statusCode = 400;
+            throw curErr;
+          }
+          if (
+            gatewayPayment.order_id &&
+            String(gatewayPayment.order_id).trim() !== '' &&
+            String(gatewayPayment.order_id).trim() !== localPayment.razorpayOrderId
+          ) {
+            const orderErr = new Error('Refunded payment order ID does not match local record.');
+            orderErr.statusCode = 400;
+            throw orderErr;
+          }
+
+          const refundedPaise = Number(gatewayPayment.amount_refunded || 0);
+          const totalPaise = Number(gatewayPayment.amount || 0);
+
+          // Reject inconsistent gateway data: a partial refund status with a refunded amount
+          // equal to or exceeding the total, or a full/ refunded status with zero refunded amount.
+          const gatewayRefundStatus = String(gatewayPayment.refund_status || '').toLowerCase();
+          const gatewayPaymentStatus = String(gatewayPayment.status || '').toLowerCase();
+          const amountImpliesFull = totalPaise > 0 && refundedPaise >= totalPaise;
+          if (
+            (gatewayRefundStatus === 'partial' || gatewayRefundStatus === '') &&
+            amountImpliesFull
+          ) {
+            const incErr = new Error('Gateway reports partial refund status but refunded amount equals or exceeds total.');
+            incErr.statusCode = 400;
+            throw incErr;
+          }
+          if (
+            (gatewayRefundStatus === 'full' || gatewayPaymentStatus === 'refunded') &&
+            !amountImpliesFull && refundedPaise > 0
+          ) {
+            const incErr = new Error('Gateway reports full refund but refunded amount is less than total.');
+            incErr.statusCode = 400;
+            throw incErr;
+          }
+
+          if (refundedPaise > 0) {
+            const isFullRefund =
+              amountImpliesFull ||
+              gatewayRefundStatus === 'full' ||
+              gatewayPaymentStatus === 'refunded';
+
+            // Prevent duplicate refund processing: skip if this refund amount was already recorded.
+            const alreadyRecorded =
+              Boolean(localPayment.metadata?.refundedAmountInPaise) &&
+              Number(localPayment.metadata.refundedAmountInPaise) === refundedPaise &&
+              (isFullRefund
+                ? localPayment.metadata.refundStatus === 'full'
+                : localPayment.metadata.partiallyRefunded === true);
+            if (!alreadyRecorded) {
+              const refundTag = isFullRefund
+                ? `Full refund processed (${refundedPaise} paise)`
+                : `Partial refund processed (${refundedPaise} of ${totalPaise} paise)`;
+
+              await Payment.findByIdAndUpdate(localPayment._id, {
+                $set: {
+                  ...(isFullRefund ? { status: 'refunded' } : {}),
+                  metadata: {
+                    ...(localPayment.metadata || {}),
+                    refundStatus: isFullRefund ? 'full' : 'partial',
+                    partiallyRefunded: !isFullRefund,
+                    refundedAmountInPaise: refundedPaise,
+                    refundVerifiedAt: new Date().toISOString(),
+                  },
+                  notes: localPayment.notes?.includes(refundTag)
+                    ? localPayment.notes
+                    : `${localPayment.notes ? `${localPayment.notes} | ` : ''}${refundTag}`,
+                },
+              });
+            }
+          }
+        }
       }
 
       await WebhookEvent.findOneAndUpdate(
@@ -1137,6 +1690,11 @@ const recordManualPayment = async (req, res) => {
       paidAt: parsedDate,
       notes: notes || `Manual ${method.toUpperCase()} payment recorded by Administrator`,
       recordedBy: req.user._id,
+      metadata: {
+        verificationSource: 'admin_manual',
+        gatewayVerified: false,
+        recordedOfflineBy: req.user._id.toString(),
+      },
     });
 
     if (plan) {
@@ -1151,7 +1709,7 @@ const recordManualPayment = async (req, res) => {
     return successResponse(
       res,
       `Manual payment of ₹${finalAmount} recorded successfully`,
-      { payment: populatedPayment },
+      { payment: populatedPayment.toReceiptJSON() },
       201
     );
   } catch (error) {
@@ -1226,12 +1784,16 @@ const getAllPayments = async (req, res) => {
     const limit = parseInt(req.query.limit, 10) || 20;
     const skip = (page - 1) * limit;
 
-    const { status, paymentMethod, memberId, planId, startDate, endDate, search } = req.query;
+    const { status, fulfillmentStatus, paymentMethod, memberId, planId, startDate, endDate, search } = req.query;
 
     const filter = {};
 
     if (status && status !== 'all') {
       filter.status = status;
+    }
+
+    if (fulfillmentStatus && fulfillmentStatus !== 'all') {
+      filter.fulfillmentStatus = fulfillmentStatus;
     }
 
     if (paymentMethod && paymentMethod !== 'all') {
@@ -1317,6 +1879,8 @@ const getPaymentStats = async (req, res) => {
       statusCounts,
       methodBreakdown,
       totalCount,
+      verifiedGatewayCount,
+      unfulfilledPaidCount,
     ] = await Promise.all([
       Payment.aggregate([
         { $match: { status: 'paid' } },
@@ -1338,6 +1902,8 @@ const getPaymentStats = async (req, res) => {
         { $group: { _id: '$paymentMethod', total: { $sum: '$amount' }, count: { $sum: 1 } } },
       ]),
       Payment.countDocuments(),
+      Payment.countDocuments({ status: 'paid', 'metadata.gatewayVerified': true }),
+      Payment.countDocuments({ status: 'paid', fulfillmentStatus: { $ne: 'fulfilled' } }),
     ]);
 
     const statusMap = {
@@ -1357,9 +1923,12 @@ const getPaymentStats = async (req, res) => {
       thisMonthRevenue: monthRevenueResult[0]?.total || 0,
       totalTransactions: totalCount,
       paidTransactions: statusMap.paid,
+      verifiedGatewayTransactions: verifiedGatewayCount,
+      unfulfilledPaidTransactions: unfulfilledPaidCount,
       pendingTransactions: statusMap.pending,
       failedTransactions: statusMap.failed,
       refundedTransactions: statusMap.refunded,
+      cancelledTransactions: statusMap.cancelled,
       methodBreakdown: methodBreakdown.map((m) => ({
         method: m._id,
         revenue: m.total,
@@ -1438,9 +2007,14 @@ const updatePaymentNotes = async (req, res) => {
 };
 
 module.exports = {
+  SUPPORTED_CHECKOUT_METHODS,
+  buildRazorpayCheckoutDisplayConfig,
+  deriveGatewayPaymentMethod,
   getPaymentConfig,
   createRazorpayOrder,
   verifyPayment,
+  getOrderStatusAndReconcile,
+  cancelPendingOrder,
   rejectUnverifiedUpiConfirmation,
   handleWebhook,
   recordManualPayment,
@@ -1453,5 +2027,6 @@ module.exports = {
   ensurePaymentFulfilled,
   generateReceiptNumber,
   checkMongoTransactionSupport,
+  resetTransactionSupportCache,
   setFulfillmentTestHook,
 };

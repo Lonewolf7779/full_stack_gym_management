@@ -44,8 +44,11 @@ async function runTests() {
   console.log('==================================================\n');
 
   const timestamp = Date.now();
-  const RAZORPAY_SECRET = process.env.RAZORPAY_KEY_SECRET || 'IronForgeRazorpaySecret2026Key';
-  const RAZORPAY_WEBHOOK_SECRET = process.env.RAZORPAY_WEBHOOK_SECRET || 'IronForgeWebhookSecret2026Secure';
+  const RAZORPAY_SECRET = process.env.RAZORPAY_KEY_SECRET;
+  const RAZORPAY_WEBHOOK_SECRET = process.env.RAZORPAY_WEBHOOK_SECRET;
+  if (!RAZORPAY_SECRET || !RAZORPAY_WEBHOOK_SECRET) {
+    throw new Error('Test runner requires isolated RAZORPAY_KEY_SECRET and RAZORPAY_WEBHOOK_SECRET in env.');
+  }
 
   // --- SECTION 1: PUBLIC & UNAUTHENTICATED GATING ---
   console.log('\n--- SECTION 1: Public Config & Unauthenticated Gating ---');
@@ -240,6 +243,9 @@ async function runTests() {
   assert(goodVerify.status === 200, '35. Authentic HMAC-SHA256 signature accepted with HTTP 200');
   assert(goodVerify.data.data.payment.status === 'paid', '36. Payment status transitioned to "paid"');
   assert(goodVerify.data.data.payment.paidAt !== null, '37. paidAt timestamp recorded');
+  assert(goodVerify.data.data.payment.fulfillmentStatus === 'fulfilled', '37b. Payment fulfillmentStatus transitioned to "fulfilled"');
+  assert(goodVerify.data.data.payment.metadata?.gatewayVerified === true, '37c. Payment metadata.gatewayVerified is authoritatively true');
+  assert(goodVerify.data.data.payment.paymentMethod !== 'razorpay', '37d. Payment method derived from gateway entity rather than generic placeholder');
 
   // 4. Verify Member Membership was automatically fulfilled
   const checkMemberProfile = await request(
@@ -448,6 +454,8 @@ async function runTests() {
   assert(manualCash.status === 201, '60. Admin recorded manual Cash payment (HTTP 201)');
   assert(manualCash.data.data.payment.status === 'paid', '61. Manual payment is immediately status "paid"');
   assert(manualCash.data.data.payment.paymentMethod === 'cash', '62. Payment method stored as "cash"');
+  assert(manualCash.data.data.payment.fulfillmentStatus === 'fulfilled', '62b. Manual plan payment fulfillmentStatus is "fulfilled"');
+  assert(manualCash.data.data.payment.metadata?.gatewayVerified === false && manualCash.data.data.payment.metadata?.verificationSource === 'admin_manual', '62c. Manual offline payment provenance recorded without false gatewayVerified flag');
   assert(manualCash.data.data.payment.receiptNumber.startsWith('REC-'), '63. Receipt number format is REC-XXXXXX');
 
   const manualPaymentId = manualCash.data.data.payment._id;

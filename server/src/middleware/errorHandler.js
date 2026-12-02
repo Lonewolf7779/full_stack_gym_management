@@ -30,9 +30,13 @@ const errorHandler = (err, req, res, next) => {
   }
 
   const statusCode = err.statusCode || 500;
-  const message = err.message || 'Internal Server Error';
+  const isProduction = process.env.NODE_ENV === 'production';
+  const message =
+    isProduction && statusCode >= 500
+      ? 'Internal Server Error'
+      : err.message || 'Internal Server Error';
 
-  return errorResponse(res, message, err, statusCode);
+  return errorResponse(res, message, isProduction ? null : err, statusCode);
 };
 
 module.exports = errorHandler;

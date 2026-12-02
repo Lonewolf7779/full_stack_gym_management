@@ -9,6 +9,14 @@ const { errorResponse } = require('./utils/apiResponse');
 
 const app = express();
 
+// Trust single upstream reverse proxy hop (Azure App Service ARR load balancer)
+// Prevents spoofing arbitrary X-Forwarded-For chains while accurately resolving client IP
+const trustProxyHops = process.env.TRUST_PROXY_HOPS !== undefined
+  ? Number(process.env.TRUST_PROXY_HOPS)
+  : 1;
+app.set('trust proxy', Number.isFinite(trustProxyHops) ? trustProxyHops : 1);
+app.disable('x-powered-by');
+
 const normalizeOrigin = (originStr) => {
   if (typeof originStr !== 'string') return '';
   return originStr.trim().replace(/\/+$/, '');

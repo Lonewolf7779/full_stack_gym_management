@@ -1,3 +1,4 @@
+const https = require('https');
 const Razorpay = require('razorpay');
 
 const INVALID_PLACEHOLDERS = new Set([
@@ -11,7 +12,15 @@ const INVALID_PLACEHOLDERS = new Set([
   'changeme',
 ]);
 
+const METHODS_CACHE_TTL_MS = 60 * 1000;
+const METHODS_TIMEOUT_MS = 3500;
+
 let mockGatewayAdapter = null;
+let cachedMethodsEntry = {
+  keyId: null,
+  expiresAt: 0,
+  payload: null,
+};
 
 /**
  * Test-only hook for injecting mocked Razorpay SDK responses in automated test suites.
@@ -22,10 +31,12 @@ const setMockGatewayAdapter = (adapter) => {
     throw new Error('Mock gateway adapter can only be registered when NODE_ENV is "test".');
   }
   mockGatewayAdapter = adapter;
+  cachedMethodsEntry = { keyId: null, expiresAt: 0, payload: null };
 };
 
 const clearMockGatewayAdapter = () => {
   mockGatewayAdapter = null;
+  cachedMethodsEntry = { keyId: null, expiresAt: 0, payload: null };
 };
 
 const isPlaceholderOrEmpty = (value) => {
@@ -204,12 +215,227 @@ const fetchRazorpayGatewayPayment = async (paymentId) => {
   }
 };
 
+/**
+ * Retrieve all payment attempts recorded against an authoritative Razorpay Order ID.
+ * Used for secure server-side reconciliation when checkout closes before client callback or webhook is delayed.
+ */
+const fetchRazorpayOrderPayments = async (orderId) => {
+  if (typeof orderId !== 'string' || !orderId.trim()) {
+    const err = new Error('Valid Razorpay order ID is required.');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const client = getGatewayClient();
+
+  if (!client.orders || typeof client.orders.fetchPayments !== 'function') {
+    return [];
+  }
+
+  try {
+    const response = await client.orders.fetchPayments(orderId.trim());
+    if (Array.isArray(response?.items)) {
+      return response.items;
+    }
+    if (Array.isArray(response)) {
+      return response;
+    }
+    return [];
+  } catch (err) {
+    if (err.statusCode === 400 || err.gatewayStatusCode === 400 || err.statusCode === 404) {
+      const notFoundErr = sanitizeGatewayError(err, 'Order not found on payment gateway.');
+      notFoundErr.statusCode = 404;
+      throw notFoundErr;
+    }
+    const safeErr = sanitizeGatewayError(err, 'Unable to query order payment status from gateway.');
+    safeErr.statusCode = 502;
+    throw safeErr;
+  }
+};
+
+/**
+ * Normalize raw Razorpay `/v1/methods` capability response into sanitized UI availability flags.
+ */
+const normalizeMethodsPayload = (raw, verifiedByGateway = true) => {
+  if (!raw || typeof raw !== 'object') {
+    return {
+      verifiedByGateway: false,
+      methods: {
+        credit_card: false,
+        debit_card: false,
+        upi: false,
+        netbanking: false,
+        wallet: false,
+      },
+      details: {
+        upiIntent: false,
+        upiQr: false,
+        enabledBanksCount: null,
+        enabledWallets: [],
+        gatewayUnavailable: true,
+      },
+    };
+  }
+
+  const hasGenericCard = Boolean(raw.card);
+  const creditCardEnabled = raw.credit_card !== undefined ? Boolean(raw.credit_card) : hasGenericCard;
+  const debitCardEnabled = raw.debit_card !== undefined ? Boolean(raw.debit_card) : hasGenericCard;
+  const upiEnabled = Boolean(raw.upi || raw.upi_intent || raw.qr);
+  const upiIntentEnabled = raw.upi_intent !== undefined ? Boolean(raw.upi_intent) : Boolean(raw.upi);
+  const upiQrEnabled = raw.qr !== undefined ? Boolean(raw.qr || raw.upi) : Boolean(raw.upi);
+
+  let enabledBanksCount = 0;
+  let netbankingEnabled = false;
+  if (raw.netbanking && typeof raw.netbanking === 'object' && !Array.isArray(raw.netbanking)) {
+    enabledBanksCount = Object.keys(raw.netbanking).filter((code) => Boolean(raw.netbanking[code])).length;
+    netbankingEnabled = enabledBanksCount > 0;
+  } else if (typeof raw.netbanking === 'boolean') {
+    netbankingEnabled = raw.netbanking;
+    enabledBanksCount = raw.netbanking ? 1 : 0;
+  }
+
+  let enabledWallets = [];
+  let walletEnabled = false;
+  if (raw.wallet && typeof raw.wallet === 'object' && !Array.isArray(raw.wallet)) {
+    enabledWallets = Object.keys(raw.wallet).filter((w) => Boolean(raw.wallet[w]));
+    walletEnabled = enabledWallets.length > 0;
+  } else if (Array.isArray(raw.wallet)) {
+    enabledWallets = raw.wallet.filter((w) => typeof w === 'string' && w.trim());
+    walletEnabled = enabledWallets.length > 0;
+  } else if (typeof raw.wallet === 'boolean') {
+    walletEnabled = raw.wallet;
+  }
+
+  return {
+    verifiedByGateway,
+    methods: {
+      credit_card: creditCardEnabled,
+      debit_card: debitCardEnabled,
+      upi: upiEnabled,
+      netbanking: netbankingEnabled,
+      wallet: walletEnabled,
+    },
+    details: {
+      upiIntent: upiIntentEnabled,
+      upiQr: upiQrEnabled,
+      enabledBanksCount,
+      enabledWallets,
+    },
+  };
+};
+
+/**
+ * Fetch public merchant-enabled checkout instruments from Razorpay `/v1/methods?key_id=<publicKey>`
+ * without ever transmitting or exposing secrets. Uses mock adapter in NODE_ENV === 'test'.
+ */
+const fetchPublicMethodsFromRazorpay = (keyId) =>
+  new Promise((resolve, reject) => {
+    const url = `https://api.razorpay.com/v1/methods?key_id=${encodeURIComponent(keyId)}`;
+    const req = https.get(
+      url,
+      {
+        headers: {
+          Accept: 'application/json',
+        },
+        timeout: METHODS_TIMEOUT_MS,
+      },
+      (res) => {
+        let body = '';
+        res.on('data', (chunk) => {
+          if (body.length < 256 * 1024) {
+            body += chunk;
+          }
+        });
+        res.on('end', () => {
+          if (res.statusCode >= 200 && res.statusCode < 300) {
+            try {
+              resolve(JSON.parse(body));
+            } catch (parseErr) {
+              reject(new Error('Malformed methods metadata from gateway.'));
+            }
+          } else {
+            reject(new Error(`Gateway methods endpoint returned HTTP ${res.statusCode}`));
+          }
+        });
+      }
+    );
+
+    req.on('timeout', () => {
+      req.destroy(new Error('Gateway methods lookup timed out.'));
+    });
+    req.on('error', reject);
+  });
+
+const fetchMerchantPaymentCapabilities = async () => {
+  const keyId = getValidatedPublicKeyId();
+  const mode = keyId.startsWith('rzp_live_') ? 'live' : 'test';
+
+  if (process.env.NODE_ENV === 'test') {
+    if (mockGatewayAdapter && typeof mockGatewayAdapter.fetchMethods === 'function') {
+      const mockedRaw = await mockGatewayAdapter.fetchMethods(keyId);
+      return {
+        mode,
+        ...normalizeMethodsPayload(mockedRaw, true),
+      };
+    }
+    return {
+      mode,
+      verifiedByGateway: true,
+      methods: {
+        credit_card: true,
+        debit_card: true,
+        upi: true,
+        netbanking: true,
+        wallet: true,
+      },
+      details: {
+        upiIntent: true,
+        upiQr: true,
+        enabledBanksCount: 45,
+        enabledWallets: ['mobikwik', 'airtelmoney', 'freecharge', 'jiomoney'],
+      },
+    };
+  }
+
+  const now = Date.now();
+  if (
+    cachedMethodsEntry.keyId === keyId &&
+    cachedMethodsEntry.payload &&
+    cachedMethodsEntry.expiresAt > now
+  ) {
+    return cachedMethodsEntry.payload;
+  }
+
+  try {
+    const rawMethods = await fetchPublicMethodsFromRazorpay(keyId);
+    const normalized = {
+      mode,
+      ...normalizeMethodsPayload(rawMethods, true),
+    };
+    cachedMethodsEntry = {
+      keyId,
+      expiresAt: now + METHODS_CACHE_TTL_MS,
+      payload: normalized,
+    };
+    return normalized;
+  } catch (err) {
+    // Graceful non-blocking degradation: allow Standard Checkout to load its own methods while signaling unverified status
+    return {
+      mode,
+      ...normalizeMethodsPayload(null, false),
+    };
+  }
+};
+
 module.exports = {
   getValidatedGatewayCredentials,
   getValidatedPublicKeyId,
   getValidatedWebhookSecret,
   createRazorpayGatewayOrder,
   fetchRazorpayGatewayPayment,
+  fetchRazorpayOrderPayments,
+  fetchMerchantPaymentCapabilities,
+  normalizeMethodsPayload,
   sanitizeGatewayError,
   setMockGatewayAdapter,
   clearMockGatewayAdapter,

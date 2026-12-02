@@ -3,6 +3,8 @@ const {
   getPaymentConfig,
   createRazorpayOrder,
   verifyPayment,
+  getOrderStatusAndReconcile,
+  cancelPendingOrder,
   rejectUnverifiedUpiConfirmation,
   handleWebhook,
   recordManualPayment,
@@ -14,20 +16,30 @@ const {
 } = require('../controllers/paymentController');
 const { protect } = require('../middleware/authMiddleware');
 const { authorize } = require('../middleware/roleMiddleware');
+const {
+  paymentCreateOrderRateLimiter,
+  paymentVerifyRateLimiter,
+  paymentStatusPollRateLimiter,
+} = require('../middleware/rateLimiter');
 
 const router = express.Router();
 
-// Public routes (Cryptographically signature-verified Webhook & Public Key Config)
+// Public routes
+// NOTE: /webhook is intentionally exempt from IP rate limiting so legitimate Razorpay webhook retries are never blocked.
 router.post('/webhook', handleWebhook);
 router.get('/config', getPaymentConfig);
 
 // Protected routes (Require authenticated active session)
 router.use(protect);
 
-// Order creation & Authoritative gateway verification
-router.post('/create-order', authorize('member', 'admin'), createRazorpayOrder);
-router.post('/verify', authorize('member', 'admin'), verifyPayment);
-router.post('/verify-payment', authorize('member', 'admin'), verifyPayment);
+// Order creation & Authoritative gateway verification (protected by per-user/IP rate limiters)
+router.post('/create-order', authorize('member', 'admin'), paymentCreateOrderRateLimiter, createRazorpayOrder);
+router.post('/verify', authorize('member', 'admin'), paymentVerifyRateLimiter, verifyPayment);
+router.post('/verify-payment', authorize('member', 'admin'), paymentVerifyRateLimiter, verifyPayment);
+
+// Secure authenticated order status & delayed-capture / interrupted-fulfillment reconciliation
+router.get('/order/:orderId/status', authorize('member', 'admin'), paymentStatusPollRateLimiter, getOrderStatusAndReconcile);
+router.post('/order/:orderId/cancel', authorize('member', 'admin'), cancelPendingOrder);
 
 // Explicitly disabled legacy unverified UPI/QR endpoint (fails closed with HTTP 410)
 router.post('/confirm-upi-qr', authorize('member', 'admin'), rejectUnverifiedUpiConfirmation);

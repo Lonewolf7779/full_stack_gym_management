@@ -858,7 +858,7 @@ export const paymentsApi = {
     return data.data;
   },
 
-  createOrder: async ({ planId, memberId }) => {
+  createOrder: async ({ planId, memberId, preferredMethod }) => {
     const response = await fetch(`${API_BASE_URL}/payments/create-order`, {
       method: 'POST',
       headers: {
@@ -866,7 +866,7 @@ export const paymentsApi = {
         'Accept': 'application/json',
       },
       credentials: 'include',
-      body: JSON.stringify({ planId, memberId }),
+      body: JSON.stringify({ planId, memberId, preferredMethod }),
     });
     const data = await response.json();
     if (!response.ok) throw new Error(data.message || 'Failed to create payment order');
@@ -892,6 +892,32 @@ export const paymentsApi = {
     return data.data;
   },
 
+  getOrderStatus: async (orderId) => {
+    const response = await fetch(`${API_BASE_URL}/payments/order/${encodeURIComponent(orderId)}/status`, {
+      method: 'GET',
+      headers: { 'Accept': 'application/json' },
+      credentials: 'include',
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.message || 'Failed to check payment status');
+    return data.data;
+  },
+
+  cancelOrder: async (orderId) => {
+    const response = await fetch(`${API_BASE_URL}/payments/order/${encodeURIComponent(orderId)}/cancel`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Accept': 'application/json',
+      },
+      credentials: 'include',
+      body: JSON.stringify({}),
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.message || 'Failed to cancel pending order');
+    return data.data;
+  },
+
   getMyPayments: async (params = {}) => {
     const query = new URLSearchParams();
     if (params.page) query.append('page', params.page);
@@ -912,6 +938,7 @@ export const paymentsApi = {
     if (params.page) query.append('page', params.page);
     if (params.limit) query.append('limit', params.limit);
     if (params.status) query.append('status', params.status);
+    if (params.fulfillmentStatus) query.append('fulfillmentStatus', params.fulfillmentStatus);
     if (params.paymentMethod) query.append('paymentMethod', params.paymentMethod);
     if (params.memberId) query.append('memberId', params.memberId);
     if (params.planId) query.append('planId', params.planId);
