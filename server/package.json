@@ -10,6 +10,7 @@
     "test": "node test_phase6.js",
     "test:payments": "node test_directive001_security.js",
     "test:directive002": "node test_directive002_complete.js",
+    "test:integration": "node test_integration_harness.js",
     "reconcile:payments": "node src/scripts/reconcileHistoricalPayments.js"
   },
   "dependencies": {

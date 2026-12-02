@@ -683,19 +683,31 @@ const createRazorpayOrder = async (req, res) => {
       );
     }
 
-    // Never fabricate gateway availability: if capabilities could not be verified
-    // (gateway methods lookup failed), fail closed rather than offering
-    // potentially-disabled instruments to the customer.
-    if (!capabilities.verifiedByGateway) {
-      return errorResponse(
-        res,
-        'Payment gateway capability verification is currently unavailable. Please try again shortly.',
-        null,
-        503
-      );
-    }
+    // Never fabricate gateway availability: when capabilities could not be
+    // verified (gateway methods lookup failed), we do NOT report any method as
+    // confirmed available (verifiedByGateway stays false, methods stay false in
+    // the config response). However, we do NOT hard-block order creation here,
+    // because a transient methods-lookup failure must not cause a permanent
+    // checkout outage. Order creation itself still fails closed via
+    // createRazorpayGatewayOrder if the gateway cannot create an order.
+    // The caller/config endpoint reports verifiedByGateway so the frontend can
+    // show an honest gateway-availability banner.
 
     let member = null;
+    // If gateway capabilities were authoritatively verified and the selected
+    // instrument is disabled on the merchant account, fail cleanly.
+    if (
+      capabilities.verifiedByGateway &&
+      capabilities.methods &&
+      capabilities.methods[normalizedPreference] === false
+    ) {
+      return errorResponse(
+        res,
+        'The selected payment method is not currently enabled on the payment gateway. Please choose another available payment option.',
+        null,
+        400
+      );
+    }
     if (req.user.role === 'member') {
       member = await Member.findOne({ user: req.user._id });
     } else if (req.user.role === 'admin' && memberId) {
