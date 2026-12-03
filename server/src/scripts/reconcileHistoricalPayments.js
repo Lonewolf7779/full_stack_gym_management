@@ -50,6 +50,8 @@ const summarizePaymentRecord = (p, reasons = []) => ({
 const analyzeHistoricalPayments = async ({ PaymentModel, MemberModel }) => {
   const Payment = PaymentModel || require('../models/Payment');
   const Member = MemberModel || require('../models/Member');
+  require('../models/User');
+  require('../models/MembershipPlan');
 
   // Read-only snapshots via .lean()
   const [payments, members] = await Promise.all([
