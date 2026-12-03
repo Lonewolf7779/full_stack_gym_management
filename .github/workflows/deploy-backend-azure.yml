@@ -1,4 +1,4 @@
-﻿name: Deploy Backend to Azure App Service (Manual)
+name: Deploy Backend to Azure App Service (Manual)
 
 on:
   workflow_dispatch:
@@ -27,13 +27,15 @@ jobs:
     environment: production
     defaults:
       run:
-        working-directory: server
+        shell: bash
     steps:
       - name: Validate deploy ref
+        env:
+          DEPLOY_REF: ${{ github.event.inputs.deploy_ref }}
         run: |
-          REF="${{ github.event.inputs.deploy_ref }}"
-          if ! echo "$REF" | grep -Eq '^[0-9a-f]{40}$'; then
-            echo "deploy_ref must be a full 40-character lowercase/hex commit SHA"
+          set -euo pipefail
+          if ! printf '%s\n' "$DEPLOY_REF" | grep -Eq '^[0-9a-f]{40}$'; then
+            echo "deploy_ref must be a full 40-character lowercase hex commit SHA"
             exit 1
           fi
 
@@ -43,15 +45,20 @@ jobs:
           ref: ${{ github.event.inputs.deploy_ref }}
 
       - name: Verify checked out commit
+        env:
+          DEPLOY_REF: ${{ github.event.inputs.deploy_ref }}
         run: |
-          EXPECTED="${{ github.event.inputs.deploy_ref }}"
+          set -euo pipefail
           ACTUAL="$(git rev-parse HEAD)"
-          echo "Expected: $EXPECTED"
+          echo "Expected: $DEPLOY_REF"
           echo "Actual:   $ACTUAL"
-          if [ "$ACTUAL" != "$EXPECTED" ]; then
+          if [ "$ACTUAL" != "$DEPLOY_REF" ]; then
             echo "Checked out commit does not match approved deploy_ref"
             exit 1
           fi
+          test -d server
+          test -f server/package.json
+          test -f server/src/server.js
 
       - name: Setup Node.js 24
         uses: actions/setup-node@v4
@@ -61,19 +68,30 @@ jobs:
           cache-dependency-path: server/package-lock.json
 
       - name: Install production dependencies
+        working-directory: server
         run: npm ci --omit=dev
 
       - name: Create deployment package
+        working-directory: server
         run: |
           set -euo pipefail
+          rm -rf ../deploy ../backend-release.zip
           mkdir -p ../deploy
           cp -r src ../deploy/src
           cp package.json package-lock.json ../deploy/
           if [ -f .deployment ]; then cp .deployment ../deploy/; fi
           cd ../deploy
           test -f package.json
+          test -f package-lock.json
           test -f src/server.js
+          test -f src/app.js
           zip -r ../backend-release.zip .
+          cd ..
+          test -f backend-release.zip
+          if unzip -l backend-release.zip | grep -E "(^|/)(\.env($|\.)|data/|demo_db|\.log$|client/|test_.*\.js$|\.git/|node_modules/)"; then
+            echo "Unexpected non-runtime files detected in backend-release.zip"
+            exit 1
+          fi
 
       - name: Azure login (OIDC)
         uses: azure/login@v2
@@ -89,6 +107,8 @@ jobs:
           package: backend-release.zip
 
       - name: Post-deploy health check (informational)
+        env:
+          DEPLOY_REF: ${{ github.event.inputs.deploy_ref }}
         run: |
-          echo "Deployed ref: ${{ github.event.inputs.deploy_ref }}"
+          echo "Deployed ref: $DEPLOY_REF"
           echo "Verify: https://ironforge-gym-website-hgfjduajdcdfgvh2.centralindia-01.azurewebsites.net/api/health"
