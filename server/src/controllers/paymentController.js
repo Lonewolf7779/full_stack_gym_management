@@ -240,10 +240,14 @@ const isLegacyUnverifiedPaidFulfillment = (paymentDoc) => {
   }
   const hasGatewayVerification = paymentDoc.metadata?.gatewayVerified === true;
   const hasFulfilledAt = Boolean(paymentDoc.fulfilledAt);
+  const hasExplicitAdminManualProvenance =
+    paymentDoc.metadata?.verificationSource === 'admin_manual' ||
+    Boolean(paymentDoc.recordedBy);
   const hasFulfillmentProvenance =
     paymentDoc.fulfillmentStatus === 'processing' ||
     paymentDoc.fulfillmentStatus === 'failed' ||
-    hasFulfilledAt;
+    hasFulfilledAt ||
+    hasExplicitAdminManualProvenance;
   // Legacy paid records without authoritative gateway verification and without fulfillment provenance
   // must never be auto-fulfilled; they require explicit administrative reconciliation.
   return !hasGatewayVerification && !hasFulfillmentProvenance;
