@@ -1287,122 +1287,96 @@ async function runDirective002Suite() {
     const standaloneTxSupported = await checkMongoTransactionSupport();
     assert(standaloneTxSupported === false, '17.1 Standalone MongoDB topology accurately detected (checkMongoTransactionSupport === false)');
 
-    // Launch isolated ephemeral single-node replica set (`mongod --replSet rs0`) to verify real ACID transactions!
-    const mongodExe = path.join(
-      process.env.LOCALAPPDATA || '',
-      'Programs',
-      'mongodb',
-      'bin',
-      'mongod.exe'
-    );
-    assert(fs.existsSync(mongodExe), '17.2 Local mongod.exe binary located for ephemeral replica-set test');
+    // Isolated ephemeral single-node replica set to verify real ACID multi-document transactions.
+    // CI: connect to MONGODB_RS_URI (mongo service started with --replSet). Local: spawn mongod --replSet.
+    const rsUri = process.env.MONGODB_RS_URI ? process.env.MONGODB_RS_URI.trim() : '';
+    const rsDbName = `gym_rs0_tx_${Date.now()}`;
+    let rsProc = null;
+    let rsDbDir = null;
+    let rsPort = 27028;
+    let rsConnectUri = '';
 
-    const rsPort = 27028;
-    const rsDbDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ironforge_rs0_'));
+    const waitFor = async (fn, { attempts = 40, delayMs = 500, label = 'condition' } = {}) => {
+      let lastErr;
+      for (let i = 0; i < attempts; i++) {
+        try { const v = await fn(); if (v) return v; } catch (e) { lastErr = e; }
+        await new Promise((r) => setTimeout(r, delayMs));
+      }
+      throw lastErr || new Error(`Timed out waiting for ${label}`);
+    };
+
+    const resolveMongodBinary = () => {
+      const fromEnv = process.env.MONGOD_BIN || process.env.MONGODB_MONGOD_PATH;
+      if (fromEnv && fs.existsSync(fromEnv)) return fromEnv;
+      if (process.platform === 'win32') {
+        const candidates = [];
+        if (process.env.LOCALAPPDATA) candidates.push(path.join(process.env.LOCALAPPDATA, 'Programs', 'mongodb', 'bin', 'mongod.exe'));
+        candidates.push('C:\\Program Files\\MongoDB\\Server\\8.0\\bin\\mongod.exe','C:\\Program Files\\MongoDB\\Server\\7.0\\bin\\mongod.exe','C:\\Program Files\\MongoDB\\Server\\6.0\\bin\\mongod.exe');
+        for (const c of candidates) if (fs.existsSync(c)) return c;
+        return 'mongod';
+      }
+      for (const c of ['/usr/bin/mongod','/usr/local/bin/mongod','mongod']) { if (c === 'mongod' || fs.existsSync(c)) return c; }
+      return 'mongod';
+    };
+
     await new Promise((r) => server.close(r));
     await mongoose.connection.close();
 
-    const rsProc = spawn(
-      mongodExe,
-      ['--replSet', 'rs0', '--port', String(rsPort), '--dbpath', rsDbDir, '--bind_ip', '127.0.0.1'],
-      { stdio: 'ignore' }
-    );
-
     try {
-      // Wait for mongod on rsPort and initiate replica set
-      let connectedDirect = false;
-      for (let attempt = 0; attempt < 25; attempt++) {
+      if (rsUri) {
+        rsConnectUri = rsUri.includes('?') ? rsUri : `${rsUri.replace(/\/$/, '')}/${rsDbName}?replicaSet=rs0`;
+        await waitFor(async () => { await mongoose.connect(rsUri, { serverSelectionTimeoutMS: 2000 }); return true; }, { attempts: 40, delayMs: 500, label: 'MONGODB_RS_URI connectivity' });
         try {
-          await mongoose.connect(`mongodb://127.0.0.1:${rsPort}/admin?directConnection=true`, {
-            serverSelectionTimeoutMS: 1000,
-          });
-          connectedDirect = true;
-          break;
+          const status = await mongoose.connection.db.admin().command({ replSetGetStatus: 1 });
+          if (!status?.ok) throw new Error('replSetGetStatus not ok');
         } catch (e) {
-          await new Promise((r) => setTimeout(r, 400));
+          try { await mongoose.connection.db.admin().command({ replSetInitiate: { _id: 'rs0', members: [{ _id: 0, host: '127.0.0.1:27018' }] } }); } catch (ie) { /* already initialized */ }
         }
+        await waitFor(async () => { const hello = await mongoose.connection.db.admin().command({ hello: 1 }); return Boolean(hello.isWritablePrimary || hello.ismaster); }, { attempts: 80, delayMs: 500, label: 'CI replica-set PRIMARY' });
+        await mongoose.connection.close();
+        assert(true, '17.2 Replica-set MongoDB URI available for transaction test (MONGODB_RS_URI)');
+        assert(true, '17.3 Connected to provided MongoDB replica-set service');
+      } else {
+        const mongodBin = resolveMongodBinary();
+        assert(Boolean(mongodBin), '17.2 MongoDB mongod binary/path available for ephemeral replica-set test');
+        rsDbDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ironforge_rs0_'));
+        rsProc = spawn(mongodBin, ['--replSet', 'rs0', '--port', String(rsPort), '--dbpath', rsDbDir, '--bind_ip', '127.0.0.1'], { stdio: 'ignore' });
+        rsProc.on('error', () => {});
+        await waitFor(async () => { await mongoose.connect(`mongodb://127.0.0.1:${rsPort}/admin?directConnection=true`, { serverSelectionTimeoutMS: 1500 }); return true; }, { attempts: 60, delayMs: 500, label: 'ephemeral mongod startup' });
+        try { await mongoose.connection.db.admin().command({ replSetInitiate: { _id: 'rs0', members: [{ _id: 0, host: `127.0.0.1:${rsPort}` }] } }); } catch (e) { if (!/already initialized/i.test(String(e?.message || ''))) throw e; }
+        await waitFor(async () => { const hello = await mongoose.connection.db.admin().command({ hello: 1 }); return Boolean(hello.isWritablePrimary || hello.ismaster); }, { attempts: 80, delayMs: 500, label: 'replica-set PRIMARY election' });
+        await mongoose.connection.close();
+        rsConnectUri = `mongodb://127.0.0.1:${rsPort}/${rsDbName}?replicaSet=rs0`;
+        assert(true, '17.3 Connected to ephemeral mongod replica-set candidate');
       }
-      assert(connectedDirect, '17.3 Connected to ephemeral mongod replica-set candidate on port 27028');
 
-      await mongoose.connection.db.admin().command({
-        replSetInitiate: {
-          _id: 'rs0',
-          members: [{ _id: 0, host: `127.0.0.1:${rsPort}` }],
-        },
-      });
-
-      // Wait for PRIMARY election
-      for (let w = 0; w < 30; w++) {
-        const hello = await mongoose.connection.db.admin().command({ hello: 1 });
-        if (hello.isWritablePrimary || hello.ismaster) break;
-        await new Promise((r) => setTimeout(r, 300));
-      }
-      await mongoose.connection.close();
-
-      // Reconnect Mongoose to replica set database!
-      await mongoose.connect(`mongodb://127.0.0.1:${rsPort}/gym_rs0_tx_test?replicaSet=rs0`);
+      await mongoose.connect(rsConnectUri, { serverSelectionTimeoutMS: 5000 });
       resetTransactionSupportCache();
-
       const rsTxSupported = await checkMongoTransactionSupport();
-      assert(
-        rsTxSupported === true,
-        '17.4 Replica-set topology dynamically detected after reconnect (checkMongoTransactionSupport === true)'
-      );
+      assert(rsTxSupported === true, '17.4 Replica-set topology dynamically detected after reconnect (checkMongoTransactionSupport === true)');
+      await Promise.all([User.syncIndexes(), Member.syncIndexes(), MembershipPlan.syncIndexes(), Payment.syncIndexes()]);
 
-      await Promise.all([
-        User.syncIndexes(),
-        Member.syncIndexes(),
-        MembershipPlan.syncIndexes(),
-        Payment.syncIndexes(),
-      ]);
-
-      const rsUser = await User.create({
-        name: 'Replica Set Athlete',
-        email: 'rs@dir002.test',
-        password: 'MemberPassword@123',
-        role: 'member',
-        status: 'active',
-      });
+      const rsUser = await User.create({ name: 'Replica Set Athlete', email: `rs.${Date.now()}@dir002.test`, password: 'MemberPassword@123', role: 'member', status: 'active' });
       const rsMember = await Member.create({ user: rsUser._id, status: 'active' });
-      const rsPlan = await MembershipPlan.create({
-        name: 'RS0 Quarterly',
-        price: 1299,
-        duration: 3,
-        status: 'active',
-      });
+      const rsPlan = await MembershipPlan.create({ name: 'RS0 Quarterly', price: 1299, duration: 3, status: 'active' });
       const rsPayment = await Payment.create({
-        member: rsMember._id,
-        membershipPlan: rsPlan._id,
-        amount: 1299,
-        currency: 'INR',
-        paymentMethod: 'credit_card',
-        status: 'paid',
-        fulfillmentStatus: 'unfulfilled',
-        razorpayOrderId: `order_${toAlphaNum14('rs0_order_1')}`,
-        razorpayPaymentId: `pay_${toAlphaNum14('rs0_pay_1')}`,
-        receiptNumber: 'REC-RS0-TX-1',
-        paidAt: new Date(),
-        metadata: { gatewayVerified: true, verificationSource: 'razorpay_api' },
+        member: rsMember._id, membershipPlan: rsPlan._id, amount: 1299, currency: 'INR', paymentMethod: 'credit_card', status: 'paid', fulfillmentStatus: 'unfulfilled',
+        razorpayOrderId: `order_${toAlphaNum14('rs0_order_' + Date.now())}`, razorpayPaymentId: `pay_${toAlphaNum14('rs0_pay_' + Date.now())}`,
+        receiptNumber: `REC-RS0-TX-${Date.now()}`, paidAt: new Date(), metadata: { gatewayVerified: true, verificationSource: 'razorpay_api' },
       });
-
       const txResult = await ensurePaymentFulfilled(rsPayment);
-      assert(
-        txResult.usedTransaction === true &&
-          txResult.payment.fulfillmentStatus === 'fulfilled' &&
-          txResult.member.status === 'active' &&
-          Boolean(txResult.member.membershipEndDate),
-        '17.5 ensurePaymentFulfilled executed multi-document ACID session.withTransaction() on replica set (usedTransaction === true)'
-      );
-
+      assert(txResult.usedTransaction === true && txResult.payment.fulfillmentStatus === 'fulfilled' && txResult.member.status === 'active' && Boolean(txResult.member.membershipEndDate),
+        '17.5 ensurePaymentFulfilled executed multi-document ACID session.withTransaction() on replica set (usedTransaction === true)');
+      await mongoose.connection.dropDatabase().catch(() => {});
       await mongoose.connection.close();
     } finally {
-      rsProc.kill('SIGTERM');
-      await new Promise((r) => setTimeout(r, 800));
-      try {
-        fs.rmSync(rsDbDir, { recursive: true, force: true });
-      } catch (e) {
-        // Ignore Windows file lock release delay in temp dir
+      try { await mongoose.connection.close(); } catch (e) {}
+      if (rsProc && !rsProc.killed) {
+        try { rsProc.kill('SIGTERM'); } catch (e) {}
+        await new Promise((r) => setTimeout(r, 800));
+        if (process.platform === 'win32') { try { spawn('taskkill', ['/pid', String(rsProc.pid), '/T', '/F'], { stdio: 'ignore' }); } catch (e) {} }
       }
+      if (rsDbDir) { try { fs.rmSync(rsDbDir, { recursive: true, force: true }); } catch (e) {} }
     }
 
     console.log('\n========================================================================');
