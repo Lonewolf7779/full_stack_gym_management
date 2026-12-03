@@ -1,0 +1,142 @@
+﻿name: Backend Node 24 Validation (No Deploy)
+
+on:
+  push:
+    branches:
+      - fix/secure-razorpay-payments
+    paths:
+      - '.github/workflows/validate-backend-node24.yml'
+      - '.github/workflows/deploy-backend-azure.yml'
+      - 'server/**'
+      - 'client/package.json'
+      - 'client/package-lock.json'
+      - 'client/vite.config.js'
+      - 'AZURE_DEPLOYMENT_PREFLIGHT.md'
+  workflow_dispatch:
+    inputs:
+      run_oidc_check:
+        description: "Also test Azure OIDC login (no deploy)"
+        required: true
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: backend-node24-validation-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  validate-node24:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    services:
+      mongo:
+        image: mongo:7
+        ports:
+          - 27017:27017
+        options: >-
+          --health-cmd "mongosh --eval 'db.runCommand({ping:1})' --quiet"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24.x'
+          cache: 'npm'
+          cache-dependency-path: |
+            server/package-lock.json
+            client/package-lock.json
+
+      - name: Install server dependencies
+        working-directory: server
+        run: npm ci
+
+      - name: Install client dependencies
+        working-directory: client
+        run: npm ci
+
+      - name: Server production audit (informational)
+        working-directory: server
+        run: npm audit --omit=dev --audit-level=high || true
+
+      - name: Client production audit (informational)
+        working-directory: client
+        run: npm audit --omit=dev --audit-level=high || true
+
+      - name: Client production build
+        working-directory: client
+        run: npm run build
+
+      - name: Server payment regression suite (Node 24, isolated DB/mocked Razorpay)
+        working-directory: server
+        env:
+          NODE_ENV: test
+          MONGODB_URI: mongodb://127.0.0.1:27017/gym_ci_validate_${{ github.run_id }}
+          JWT_SECRET: ci_isolated_jwt_secret_node24_validation
+          CLIENT_URL: http://localhost:5173
+          RAZORPAY_KEY_ID: rzp_test_CINode24MockKey99
+          RAZORPAY_KEY_SECRET: CINode24MockSecret_998877665544
+          RAZORPAY_WEBHOOK_SECRET: CINode24MockWebhookSecret_99887766
+        run: |
+          set -euo pipefail
+          node test_payment_recovery_worker.js
+          node src/scripts/seedUsers.js
+          node test_directive001_security.js
+          node test_directive002_complete.js
+          node test_integration_harness.js
+
+      - name: Verify server deployment package contents (no deploy)
+        run: |
+          set -euo pipefail
+          mkdir -p deploy
+          cp -r server/src deploy/src
+          cp server/package.json server/package-lock.json deploy/
+          if [ -f server/.deployment ]; then cp server/.deployment deploy/; fi
+          (cd deploy && zip -r ../backend-release-validation.zip . >/dev/null)
+          echo "=== package contents ==="
+          unzip -l backend-release-validation.zip | sed -n '1,200p'
+          # Guardrails: fail if unexpected sensitive/demo/test paths are present
+          if unzip -l backend-release-validation.zip | grep -E "(^|/)(\.env($|\.)|data/|demo_db|\.log$|client/|test_.*\.js$|\.git/|node_modules/)" ; then
+            echo "Unexpected files detected in backend package"; exit 1; fi
+          # Required runtime files
+          for f in src/server.js src/app.js package.json package-lock.json; do
+            unzip -l backend-release-validation.zip | grep -q "$f" || (echo "Missing $f" && exit 1)
+          done
+
+  oidc-auth-check:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_oidc_check == true }}
+    needs: validate-node24
+    runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Azure login (OIDC) - read-only, no deploy
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Read-only Azure resource inspection
+        uses: azure/cli@v2
+        with:
+          inlineScript: |
+            set -euo pipefail
+            az account show --query "{name:name,subscriptionId:id,tenantId:tenantId}" -o json
+            RG=$(az webapp list --query "[?name=='ironforge-gym-website'].resourceGroup | [0]" -o tsv)
+            az webapp show --name ironforge-gym-website --resource-group "$RG" --query "{name:name,state:state,httpsOnly:httpsOnly,defaultHostName:defaultHostName}" -o json
+            az webapp config show --name ironforge-gym-website --resource-group "$RG" --query "{linuxFxVersion:linuxFxVersion,alwaysOn:alwaysOn,ftpsState:ftpsState,minTlsVersion:minTlsVersion}" -o json
+            echo "OIDC_READ_ONLY_OK"
