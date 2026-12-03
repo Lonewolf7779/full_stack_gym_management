@@ -11,6 +11,7 @@ const Payment = require('../models/Payment');
 const MemberProgress = require('../models/MemberProgress');
 const Notification = require('../models/Notification');
 const connectDB = require('../config/db');
+const { syncCanonicalPlans } = require('../config/canonicalPlans');
 
 const seedDatabase = async () => {
   try {
@@ -18,65 +19,19 @@ const seedDatabase = async () => {
     await connectDB();
 
     console.log('[Seed] Seeding membership plans...');
-    const plansData = [
-      {
-        name: 'Basic Plan',
-        description: 'Essential gym floor and free weights access with standard amenities.',
-        duration: 1, // 1 month
-        price: 29,
-        features: [
-          'Full Gym Floor Access',
-          'Standard Locker Room & Showers',
-          'Free Fitness Assessment',
-          'Mobile Member Portal Access',
-        ],
-        status: 'active',
-      },
-      {
-        name: 'Standard Plan',
-        description: 'Our most popular plan for committed athletes seeking balanced results.',
-        duration: 3, // 3 months
-        price: 59,
-        features: [
-          'Full Gym Floor Access',
-          'Unlimited Group Studio Classes',
-          '1 Complimentary PT Session / Month',
-          'Customized Workout Plan',
-          '1 Free Monthly Guest Pass',
-        ],
-        status: 'active',
-      },
-      {
-        name: 'Premium Elite',
-        description: 'VIP tier with 24/7 RFID access, dedicated coach, and recovery suite.',
-        duration: 12, // 12 months
-        price: 99,
-        features: [
-          '24/7 Unlimited RFID Keycard Access',
-          'Dedicated Assigned Personal Coach',
-          'Infrared Sauna & Recovery Lounge',
-          'Weekly Split & Progress Reviews',
-          'Unlimited Guest Passes',
-        ],
-        status: 'active',
-      },
-    ];
-
-    const planMap = {};
-    for (const p of plansData) {
-      let plan = await MembershipPlan.findOne({ name: p.name });
-      if (!plan) {
-        plan = await MembershipPlan.create(p);
-        console.log(`[Seed] Created plan: ${plan.name} ($${plan.price}/mo)`);
-      } else {
-        plan.description = p.description;
-        plan.duration = p.duration;
-        plan.price = p.price;
-        plan.features = p.features;
-        plan.status = p.status;
-        await plan.save();
+    const { syncedPlans } = await syncCanonicalPlans(MembershipPlan, { apply: true });
+    const planMap = {
+      Basic: syncedPlans['Basic'],
+      'Basic Plan': syncedPlans['Basic'],
+      Standard: syncedPlans['Standard'],
+      'Standard Plan': syncedPlans['Standard'],
+      'Premium Elite': syncedPlans['Premium Elite'],
+    };
+    for (const key of ['Basic', 'Standard', 'Premium Elite']) {
+      const plan = syncedPlans[key];
+      if (plan) {
+        console.log(`[Seed] Synced plan: ${plan.name} (₹${plan.price} / ${plan.duration} mo)`);
       }
-      planMap[plan.name] = plan;
     }
 
     // 1. Seed Admin User
@@ -1136,8 +1091,8 @@ const seedDatabase = async () => {
       {
         receiptNumber: 'REC-SEED-RZP-001',
         memberName: 'Member Athlete', // member@ironforge.test
-        planName: 'Standard Plan',
-        amount: 59,
+        planName: 'Standard',
+        amount: 1299,
         currency: 'INR',
         paymentMethod: 'razorpay',
         status: 'paid',
@@ -1151,8 +1106,8 @@ const seedDatabase = async () => {
       {
         receiptNumber: 'REC-SEED-RZP-002',
         memberName: 'Member Athlete', // member@ironforge.test
-        planName: 'Standard Plan',
-        amount: 59,
+        planName: 'Standard',
+        amount: 1299,
         currency: 'INR',
         paymentMethod: 'razorpay',
         status: 'paid',
@@ -1167,7 +1122,7 @@ const seedDatabase = async () => {
         receiptNumber: 'REC-SEED-CASH-001',
         memberName: 'David Miller',
         planName: 'Premium Elite',
-        amount: 99,
+        amount: 3999,
         currency: 'INR',
         paymentMethod: 'cash',
         status: 'paid',
@@ -1179,8 +1134,8 @@ const seedDatabase = async () => {
       {
         receiptNumber: 'REC-SEED-UPI-001',
         memberName: 'Sarah Connor',
-        planName: 'Basic Plan',
-        amount: 29,
+        planName: 'Basic',
+        amount: 499,
         currency: 'INR',
         paymentMethod: 'upi',
         status: 'paid',
@@ -1192,8 +1147,8 @@ const seedDatabase = async () => {
       {
         receiptNumber: 'REC-SEED-CARD-001',
         memberName: 'Michael Scott',
-        planName: 'Standard Plan',
-        amount: 59,
+        planName: 'Standard',
+        amount: 1299,
         currency: 'INR',
         paymentMethod: 'card',
         status: 'paid',
@@ -1205,8 +1160,8 @@ const seedDatabase = async () => {
       {
         receiptNumber: 'REC-SEED-PEND-001',
         memberName: 'Alex Wong',
-        planName: 'Basic Plan',
-        amount: 29,
+        planName: 'Basic',
+        amount: 499,
         currency: 'INR',
         paymentMethod: 'razorpay',
         status: 'pending',
@@ -1353,7 +1308,7 @@ const seedDatabase = async () => {
           recipient: demoMemberUser._id,
           type: 'payment_success',
           title: 'Payment Received',
-          message: 'Payment of $99 for Premium Elite was successful. Membership is active!',
+          message: 'Payment of ₹3,999 for Premium Elite was successful. Membership is active!',
           isRead: false,
           createdAt: new Date(now - 3600 * 1000 * 2), // 2 hrs ago
           idempotencyKey: `seed_notif_mem_1`,

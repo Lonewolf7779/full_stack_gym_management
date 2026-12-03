@@ -10,6 +10,7 @@ export default function Modal({
   children,
   size = 'md', // 'sm' | 'md' | 'lg' | 'xl'
   showClose = true,
+  className = '',
 }) {
   useEffect(() => {
     const handleKeyDown = (e) => {
@@ -36,7 +37,7 @@ export default function Modal({
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <div
-        className={`modal-container modal-${size} glass-panel`}
+        className={`modal-container modal-${size} glass-panel ${className}`.trim()}
         onClick={(e) => e.stopPropagation()}
         role="dialog"
         aria-modal="true"

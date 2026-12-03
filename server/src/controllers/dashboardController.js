@@ -43,7 +43,7 @@ const getAdminStats = async (req, res, next) => {
     // 5 Most recent members
     const recentMembers = await Member.find()
       .populate('user', 'name email role status createdAt')
-      .populate('membershipPlan', 'name price')
+      .populate('membershipPlan', 'name price duration')
       .populate({
         path: 'assignedTrainer',
         populate: { path: 'user', select: 'name email role status' },
@@ -58,7 +58,9 @@ const getAdminStats = async (req, res, next) => {
       .limit(5);
 
     // Membership Plan Distribution
-    const plans = await MembershipPlan.find({ status: 'active' }).select('name price duration');
+    const plans = await MembershipPlan.find({ status: 'active' })
+      .select('name price duration')
+      .sort({ price: 1 });
     const planDistribution = await Promise.all(
       plans.map(async (plan) => {
         const memberCount = await Member.countDocuments({ membershipPlan: plan._id });
@@ -66,6 +68,7 @@ const getAdminStats = async (req, res, next) => {
           planId: plan._id,
           name: plan.name,
           price: plan.price,
+          duration: plan.duration,
           memberCount,
         };
       })
