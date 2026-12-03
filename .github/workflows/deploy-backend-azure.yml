@@ -1,0 +1,94 @@
+﻿name: Deploy Backend to Azure App Service (Manual)
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_production:
+        description: "Type DEPLOY to confirm manual production backend deployment"
+        required: true
+        default: "NO"
+      deploy_ref:
+        description: "Approved immutable commit SHA to deploy (required)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: azure-backend-production
+  cancel-in-progress: false
+
+jobs:
+  build-and-deploy:
+    if: ${{ github.event.inputs.confirm_production == 'DEPLOY' }}
+    runs-on: ubuntu-latest
+    environment: production
+    defaults:
+      run:
+        working-directory: server
+    steps:
+      - name: Validate deploy ref
+        run: |
+          REF="${{ github.event.inputs.deploy_ref }}"
+          if ! echo "$REF" | grep -Eq '^[0-9a-f]{40}$'; then
+            echo "deploy_ref must be a full 40-character lowercase/hex commit SHA"
+            exit 1
+          fi
+
+      - name: Checkout approved commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.deploy_ref }}
+
+      - name: Verify checked out commit
+        run: |
+          EXPECTED="${{ github.event.inputs.deploy_ref }}"
+          ACTUAL="$(git rev-parse HEAD)"
+          echo "Expected: $EXPECTED"
+          echo "Actual:   $ACTUAL"
+          if [ "$ACTUAL" != "$EXPECTED" ]; then
+            echo "Checked out commit does not match approved deploy_ref"
+            exit 1
+          fi
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24.x'
+          cache: 'npm'
+          cache-dependency-path: server/package-lock.json
+
+      - name: Install production dependencies
+        run: npm ci --omit=dev
+
+      - name: Create deployment package
+        run: |
+          set -euo pipefail
+          mkdir -p ../deploy
+          cp -r src ../deploy/src
+          cp package.json package-lock.json ../deploy/
+          if [ -f .deployment ]; then cp .deployment ../deploy/; fi
+          cd ../deploy
+          test -f package.json
+          test -f src/server.js
+          zip -r ../backend-release.zip .
+
+      - name: Azure login (OIDC)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Deploy to Azure App Service
+        uses: azure/webapps-deploy@v3
+        with:
+          app-name: ironforge-gym-website
+          package: backend-release.zip
+
+      - name: Post-deploy health check (informational)
+        run: |
+          echo "Deployed ref: ${{ github.event.inputs.deploy_ref }}"
+          echo "Verify: https://ironforge-gym-website-hgfjduajdcdfgvh2.centralindia-01.azurewebsites.net/api/health"

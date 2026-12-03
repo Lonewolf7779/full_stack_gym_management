@@ -1,0 +1,67 @@
+﻿name: Azure OIDC Read-Only Verification (No Deploy)
+
+on:
+  push:
+    branches:
+      - fix/secure-razorpay-payments
+    paths:
+      - '.github/workflows/verify-azure-oidc-readonly.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: azure-oidc-readonly-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  oidc-readonly-verify:
+    name: oidc-readonly-verify
+    runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Verify OIDC claim shape (no token value)
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const aud = 'api://AzureADTokenExchange';
+            const token = await core.getIDToken(aud);
+            const payload = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString('utf8'));
+            const safe = {
+              iss: payload.iss,
+              aud: payload.aud,
+              sub: payload.sub,
+              repository: payload.repository,
+              ref: payload.ref,
+              environment: payload.environment,
+              job_workflow_ref: payload.job_workflow_ref,
+              workflow_ref: payload.workflow_ref,
+            };
+            core.info('OIDC_CLAIMS_SAFE=' + JSON.stringify(safe));
+            if (payload.environment !== 'production') core.setFailed('Expected environment=production');
+            if (payload.repository !== 'Lonewolf7779/full_stack_gym_management') core.setFailed('Unexpected repository claim');
+            // Do not print token or signature.
+
+      - name: Azure login (OIDC) - read-only
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Read-only Azure App Service inspection
+        uses: azure/cli@v2
+        with:
+          inlineScript: |
+            set -euo pipefail
+            az account show --query "{name:name,subscriptionId:id,tenantId:tenantId,userType:user.type}" -o json
+            RG=$(az webapp list --query "[?name=='ironforge-gym-website'].resourceGroup | [0]" -o tsv)
+            test -n "$RG"
+            az webapp show --name ironforge-gym-website --resource-group "$RG" --query "{name:name,state:state,httpsOnly:httpsOnly,defaultHostName:defaultHostName,kind:kind,resourceGroup:resourceGroup}" -o json
+            az webapp config show --name ironforge-gym-website --resource-group "$RG" --query "{linuxFxVersion:linuxFxVersion,appCommandLine:appCommandLine,alwaysOn:alwaysOn,ftpsState:ftpsState,minTlsVersion:minTlsVersion,scmType:scmType}" -o json
+            # Names only - no values
+            az webapp config appsettings list --name ironforge-gym-website --resource-group "$RG" --query "[].name" -o tsv | sort
+            echo "OIDC_READ_ONLY_AZURE_OK"
