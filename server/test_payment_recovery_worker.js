@@ -285,6 +285,66 @@ async function run() {
     assert(caughtConfigCode === 'GATEWAY_CONFIG_INVALID', '10d. Placeholder/missing gateway config rejected predictably with GATEWAY_CONFIG_INVALID');
   }
 
+  // ---------- 11. Legacy paid record without fulfillment provenance cannot be auto-fulfilled ----------
+  {
+    const legacyMemberUser = await User.create({
+      name: 'Legacy User',
+      email: `legacy_${Date.now()}@test.test`,
+      password: 'P@ssw0rd!',
+      role: 'member',
+      status: 'active',
+    });
+    const legacyMember = await Member.create({
+      user: legacyMemberUser._id,
+      phone: '9000000099',
+      status: 'active',
+      membershipPlan: serverPlan._id,
+      membershipStartDate: new Date('2026-11-27T04:53:10.992Z'),
+      membershipEndDate: new Date('2026-12-27T04:53:10.992Z'),
+    });
+    const legacyOrderId = `order_${toAlphaNum14('legacy11')}`;
+    const legacyPaymentId = `pay_${toAlphaNum14('legacy11p')}`;
+    const legacy = await Payment.create({
+      member: legacyMember._id,
+      membershipPlan: serverPlan._id,
+      amount: 499,
+      currency: 'INR',
+      paymentMethod: 'razorpay',
+      status: 'paid',
+      fulfillmentStatus: 'unfulfilled',
+      razorpayOrderId: legacyOrderId,
+      razorpayPaymentId: legacyPaymentId,
+      receiptNumber: `REC-RZP-LEGACY-${Date.now()}`,
+      createdAt: new Date(Date.now() - 10 * 60 * 1000),
+      updatedAt: new Date(Date.now() - 10 * 60 * 1000),
+      paymentDate: new Date('2026-11-27T04:52:38.933Z'),
+      metadata: { gatewayVerified: false }, // legacy unverified metadata
+      notes: 'legacy historical record',
+    });
+    registerMockPayment(legacyPaymentId, legacyOrderId, 49900, 'INR', 'upi', true, 0);
+
+    await worker.runCycle();
+    const afterWorker = await Payment.findById(legacy._id).lean();
+    const memberAfterWorker = await Member.findById(legacyMember._id).select('+appliedPaymentIds').lean();
+    assert(afterWorker.fulfillmentStatus === 'unfulfilled', '11a. Recovery worker does not auto-fulfill legacy unverified paid record');
+    assert(!(memberAfterWorker.appliedPaymentIds || []).some((id) => String(id) === String(legacy._id)), '11b. Legacy record not added to appliedPaymentIds by worker');
+
+    const { confirmAndFulfillGatewayPayment } = require('./src/controllers/paymentController');
+    let confirmErr = null;
+    try {
+      await confirmAndFulfillGatewayPayment({
+        localPayment: await Payment.findById(legacy._id),
+        gatewayPayment: mockPayments.get(legacyPaymentId),
+        sourceNote: 'test reconciliation',
+      });
+    } catch (e) { confirmErr = e; }
+    const afterConfirm = await Payment.findById(legacy._id).lean();
+    const memberAfterConfirm = await Member.findById(legacyMember._id).select('+appliedPaymentIds').lean();
+    assert(confirmErr && confirmErr.code === 'LEGACY_UNVERIFIED_FULFILLMENT', '11c. Gateway confirm/reconcile path refuses legacy unverified fulfillment (no silent double-fulfill)');
+    assert(afterConfirm.fulfillmentStatus === 'unfulfilled', '11d. Legacy payment remains unfulfilled after confirm attempt');
+    assert(!(memberAfterConfirm.appliedPaymentIds || []).some((id) => String(id) === String(legacy._id)), '11e. Legacy record not applied to member by confirm attempt');
+  }
+
   console.log(`\n🎉 Recovery worker tests: ${passed} passed, ${failed} failed`);
   await mongoose.connection.close();
   clearMockGatewayAdapter();

@@ -234,8 +234,40 @@ const validateAuthoritativeGatewayPayment = ({
  *     extend a Member's subscription more than once, even across crashes or concurrent retries.
  *  3. Optional MongoDB multi-document session transaction when connected to a replica set (Atlas).
  */
+const isLegacyUnverifiedPaidFulfillment = (paymentDoc) => {
+  if (!paymentDoc || paymentDoc.status !== 'paid' || paymentDoc.fulfillmentStatus === 'fulfilled') {
+    return false;
+  }
+  const hasGatewayVerification = paymentDoc.metadata?.gatewayVerified === true;
+  const hasFulfilledAt = Boolean(paymentDoc.fulfilledAt);
+  const hasFulfillmentProvenance =
+    paymentDoc.fulfillmentStatus === 'processing' ||
+    paymentDoc.fulfillmentStatus === 'failed' ||
+    hasFulfilledAt;
+  // Legacy paid records without authoritative gateway verification and without fulfillment provenance
+  // must never be auto-fulfilled; they require explicit administrative reconciliation.
+  return !hasGatewayVerification && !hasFulfillmentProvenance;
+};
+
 const ensurePaymentFulfilled = async (paymentDocOrId) => {
   const paymentId = paymentDocOrId?._id || paymentDocOrId;
+  const existing = await Payment.findById(paymentId);
+  if (!existing) {
+    throw new Error('Payment record disappeared during fulfillment check.');
+  }
+  if (existing.fulfillmentStatus === 'fulfilled') {
+    const currentMember = await Member.findById(existing.member).populate('membershipPlan');
+    return { payment: existing, member: currentMember, alreadyFulfilled: true };
+  }
+  if (isLegacyUnverifiedPaidFulfillment(existing)) {
+    const legacyErr = new Error(
+      'Legacy paid payment lacks authoritative verification/fulfillment provenance; manual reconciliation required before fulfillment.'
+    );
+    legacyErr.statusCode = 409;
+    legacyErr.code = 'LEGACY_UNVERIFIED_FULFILLMENT';
+    throw legacyErr;
+  }
+
   const now = new Date();
   const lockExpiry = new Date(now.getTime() + LEASE_DURATION_MS);
 
@@ -520,6 +552,18 @@ const confirmAndFulfillGatewayPayment = async ({
     const mismatchErr = new Error('This order has already been settled under a different gateway payment ID.');
     mismatchErr.statusCode = 409;
     throw mismatchErr;
+  }
+
+  // Block automatic re-fulfillment of legacy paid records that lack authoritative verification
+  // and fulfillment provenance. Even if gateway later confirms capture, legacy code may have
+  // already extended membership; automatic fulfillment risks double-extension. Preserve history.
+  if (isLegacyUnverifiedPaidFulfillment(localPayment)) {
+    const legacyErr = new Error(
+      'Legacy paid payment lacks authoritative verification/fulfillment provenance; manual reconciliation required before fulfillment.'
+    );
+    legacyErr.statusCode = 409;
+    legacyErr.code = 'LEGACY_UNVERIFIED_FULFILLMENT';
+    throw legacyErr;
   }
 
   const wasAlreadyPaidAndFulfilled =
