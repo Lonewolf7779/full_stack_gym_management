@@ -21,6 +21,7 @@ const {
   paymentVerifyRateLimiter,
   paymentStatusPollRateLimiter,
 } = require('../middleware/rateLimiter');
+const { authorizeIsolatedDemoOrder } = require('../services/demoGatewayRuntime');
 
 const router = express.Router();
 
@@ -43,6 +44,9 @@ router.post('/order/:orderId/cancel', authorize('member', 'admin'), cancelPendin
 
 // Explicitly disabled legacy unverified UPI/QR endpoint (fails closed with HTTP 410)
 router.post('/confirm-upi-qr', authorize('member', 'admin'), rejectUnverifiedUpiConfirmation);
+
+// Isolated local presentation sandbox helper (strictly returns 404 unless verified local DEMO_PAYMENT_MODE is active)
+router.post('/demo-authorize', authorize('member', 'admin'), authorizeIsolatedDemoOrder);
 
 // Member payment history
 router.get('/my-payments', authorize('member'), getMyPayments);

@@ -11,17 +11,23 @@
     "test:payments": "node test_directive001_security.js",
     "test:directive002": "node test_directive002_complete.js",
     "test:integration": "node test_integration_harness.js",
+    "test:recovery": "node test_payment_recovery_worker.js",
+    "demo:server": "node src/scripts/startDemoServer.js",
     "reconcile:payments": "node src/scripts/reconcileHistoricalPayments.js"
   },
   "dependencies": {
     "bcryptjs": "^2.4.3",
+    "body-parser": "^1.20.9",
     "cookie-parser": "^1.4.6",
     "cors": "^2.8.5",
     "dotenv": "^16.4.5",
-    "express": "^4.19.2",
+    "express": "^4.22.3",
+    "follow-redirects": "^1.16.3",
     "jsonwebtoken": "^9.0.2",
-    "mongoose": "^8.4.1",
-    "morgan": "^1.10.0",
+    "mongoose": "^8.24.7",
+    "morgan": "^1.12.1",
+    "proxy-addr": "^2.0.8",
+    "qs": "^6.16.2",
     "razorpay": "^2.9.8"
   },
   "keywords": [

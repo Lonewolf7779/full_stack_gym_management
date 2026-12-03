@@ -1207,6 +1207,74 @@ async function runDirective002Suite() {
       '16.4 Production 500 errorHandler suppresses internal error strings and returns generic "Internal Server Error"'
     );
 
+    // 16b. Verify test-only/demo payment functionality CANNOT be enabled in production or remote DBs
+    const {
+      assertNoIllegalDemoEnv,
+      initializeIsolatedDemoGateway,
+      resetIsolatedDemoState,
+    } = require('./src/services/demoGatewayRuntime');
+
+    const demoAuthInProd = await req(
+      {
+        path: '/api/payments/demo-authorize',
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Origin: 'https://black-plant-0f2497f00.6.azurestaticapps.net',
+          Cookie: cookieA,
+        },
+      },
+      { orderId: orderB2, instrument: 'upi' }
+    );
+    assert(
+      demoAuthInProd.status === 404,
+      '16.5 /api/payments/demo-authorize returns HTTP 404 when isolated demo mode is not active'
+    );
+
+    process.env.DEMO_PAYMENT_MODE = 'true'; // Illegal while NODE_ENV === 'production'!
+    const illegalDemoConfigInProd = await req({
+      path: '/api/payments/config',
+      method: 'GET',
+      headers: { Origin: 'https://black-plant-0f2497f00.6.azurestaticapps.net' },
+    });
+    assert(
+      illegalDemoConfigInProd.status === 403,
+      '16.6 DEMO_PAYMENT_MODE=true in NODE_ENV=production fails closed with HTTP 403'
+    );
+
+    let prodDemoInitBlocked = false;
+    try {
+      initializeIsolatedDemoGateway();
+    } catch (e) {
+      prodDemoInitBlocked = e.code === 'DEMO_MODE_FORBIDDEN';
+    }
+    assert(prodDemoInitBlocked, '16.7 initializeIsolatedDemoGateway throws DEMO_MODE_FORBIDDEN in NODE_ENV=production');
+
+    process.env.NODE_ENV = 'test';
+    const savedUri = process.env.MONGODB_URI;
+    process.env.MONGODB_URI = 'mongodb+srv://cluster0.mongodb.net/gym_management';
+    let atlasDemoBlocked = false;
+    try {
+      assertNoIllegalDemoEnv();
+    } catch (e) {
+      atlasDemoBlocked = e.code === 'DEMO_MODE_FORBIDDEN';
+    }
+    process.env.MONGODB_URI = savedUri;
+    assert(atlasDemoBlocked, '16.8 DEMO_PAYMENT_MODE=true is hard-blocked against remote/Atlas MongoDB URIs');
+
+    const savedKeyId = process.env.RAZORPAY_KEY_ID;
+    process.env.RAZORPAY_KEY_ID = 'rzp_live_RealMerchantKey99';
+    let liveKeyDemoBlocked = false;
+    try {
+      assertNoIllegalDemoEnv();
+    } catch (e) {
+      liveKeyDemoBlocked = e.code === 'DEMO_MODE_FORBIDDEN';
+    }
+    process.env.RAZORPAY_KEY_ID = savedKeyId;
+    delete process.env.DEMO_PAYMENT_MODE;
+    resetIsolatedDemoState();
+    assert(liveKeyDemoBlocked, '16.9 DEMO_PAYMENT_MODE=true is hard-blocked when RAZORPAY_KEY_ID is a live key');
+
     process.env.NODE_ENV = 'test';
     process.env.CLIENT_URL = 'http://localhost:5173';
     installStandardMockAdapter();

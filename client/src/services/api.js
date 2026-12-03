@@ -918,6 +918,21 @@ export const paymentsApi = {
     return data.data;
   },
 
+  authorizeDemoOrder: async ({ orderId, instrument }) => {
+    const response = await fetch(`${API_BASE_URL}/payments/demo-authorize`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Accept': 'application/json',
+      },
+      credentials: 'include',
+      body: JSON.stringify({ orderId, instrument }),
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.message || 'Failed to authorize demonstration order');
+    return data.data;
+  },
+
   getMyPayments: async (params = {}) => {
     const query = new URLSearchParams();
     if (params.page) query.append('page', params.page);

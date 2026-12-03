@@ -16,6 +16,10 @@ const {
   fetchRazorpayOrderPayments,
   fetchMerchantPaymentCapabilities,
 } = require('../services/razorpayGateway');
+const {
+  assertNoIllegalDemoEnv,
+  isIsolatedLocalDemoMode,
+} = require('../services/demoGatewayRuntime');
 
 const HEX_SHA256_REGEX = /^[0-9a-f]{64}$/i;
 const LEASE_DURATION_MS = 30 * 1000;
@@ -620,12 +624,15 @@ const fulfillMembership = async (payment) => {
  */
 const getPaymentConfig = async (req, res) => {
   try {
+    assertNoIllegalDemoEnv();
     const keyId = getValidatedPublicKeyId();
     const capabilities = await fetchMerchantPaymentCapabilities();
+    const demoMode = isIsolatedLocalDemoMode();
     return successResponse(res, 'Payment configuration retrieved', {
       keyId,
       currency: 'INR',
       mode: capabilities.mode,
+      demoMode,
       verifiedByGateway: capabilities.verifiedByGateway,
       methods: capabilities.methods,
       methodDetails: capabilities.details,
@@ -2037,6 +2044,8 @@ module.exports = {
   updatePaymentNotes,
   fulfillMembership,
   ensurePaymentFulfilled,
+  validateAuthoritativeGatewayPayment,
+  confirmAndFulfillGatewayPayment,
   generateReceiptNumber,
   checkMongoTransactionSupport,
   resetTransactionSupportCache,

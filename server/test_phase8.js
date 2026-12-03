@@ -1,6 +1,16 @@
 ﻿require('dotenv').config();
+process.env.NODE_ENV = 'test';
+process.env.MONGODB_URI = process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/gym_phase8_test';
+process.env.PORT = '5000';
+
 const http = require('http');
 const crypto = require('crypto');
+const mongoose = require('mongoose');
+const { setMockGatewayAdapter } = require('./src/services/razorpayGateway');
+const app = require('./src/app');
+const User = require('./src/models/User');
+const Member = require('./src/models/Member');
+const MembershipPlan = require('./src/models/MembershipPlan');
 
 async function request(options, body = null) {
   return new Promise((resolve, reject) => {
@@ -50,9 +60,75 @@ async function runTests() {
     throw new Error('Test runner requires isolated RAZORPAY_KEY_SECRET and RAZORPAY_WEBHOOK_SECRET in env.');
   }
 
+  // --- Test isolation setup (test-only; cannot run in production) ---
+  // Starts the real Express app on loopback:5000 with the mocked Razorpay gateway.
+  // All gateway order/payment identifiers used below are registered explicitly.
+  const MOCK_PAYMENTS = new Map();
+  const registerMockPayment = (id, orderId, amountPaise, currency = 'INR', method = 'card', captured = true) => {
+    MOCK_PAYMENTS.set(id, {
+      id, order_id: orderId, amount: amountPaise, currency, status: captured ? 'captured' : 'authorized',
+      captured, method, amount_refunded: 0, card: method === 'card' ? { type: 'credit', network: 'Visa' } : {},
+    });
+  };
+
+  const mockGatewayAdapter = {
+    fetchMethods: async () => ({
+      card: true, credit_card: true, debit_card: true, upi: true, upi_intent: true, qr: true,
+      netbanking: { SBIN: 'State Bank of India' }, wallet: { mobikwik: true },
+    }),
+    orders: {
+      create: async ({ amount, currency, receipt, notes }) => {
+        const id = `order_phase8_${Date.now()}_${Math.floor(Math.random() * 10000)}`;
+        const order = { id, amount, currency, receipt, notes, status: 'created' };
+        return order;
+      },
+      fetchPayments: async () => ({ items: [] }),
+    },
+    payments: {
+      fetch: async (paymentId) => {
+        if (!MOCK_PAYMENTS.has(paymentId)) {
+          const err = new Error('The id provided does not exist');
+          err.statusCode = 400;
+          err.error = { code: 'BAD_REQUEST_ERROR' };
+          throw err;
+        }
+        return MOCK_PAYMENTS.get(paymentId);
+      },
+    },
+  };
+  setMockGatewayAdapter(mockGatewayAdapter);
+
+  await mongoose.connect(process.env.MONGODB_URI);
+  await mongoose.connection.db.dropDatabase();
+  await Promise.all([User.syncIndexes(), Member.syncIndexes(), MembershipPlan.syncIndexes()]);
+
+  const adminUser = await User.create({ name: 'Phase8 Admin', email: 'admin@ironforge.test', password: 'Admin@123', role: 'admin', status: 'active' });
+  const trainerUser = await User.create({ name: 'Phase8 Trainer', email: 'trainer@ironforge.test', password: 'Trainer@123', role: 'trainer', status: 'active' });
+  const memberUser = await User.create({ name: 'Phase8 Member', email: 'member@ironforge.test', password: 'Member@123', role: 'member', status: 'active' });
+  await Member.create({ user: memberUser._id, phone: '9876543210', status: 'active' });
+  const memberUserB = await User.create({ name: 'Phase8 Member B', email: 'member2@ironforge.test', password: 'Member@123', role: 'member', status: 'active' });
+  await Member.create({ user: memberUserB._id, phone: '9876543211', status: 'active' });
+  const plan = await MembershipPlan.create({ name: 'Phase8 Plan', description: 'Test', price: 499, duration: 1, features: ['Floor'], status: 'active' });
+
+  const phase8Server = await new Promise((resolve) => {
+    const s = app.listen(5000, '127.0.0.1', () => resolve(s));
+  });
+
+  const login = async (email, password) => {
+    const res = await request({ hostname: '127.0.0.1', port: 5000, path: '/api/auth/login', method: 'POST', headers: { 'Content-Type': 'application/json' } }, { email, password });
+    const m = res.headers['set-cookie']?.[0]?.match(/token=([^;]+)/);
+    return m ? `token=${m[1]}` : '';
+  };
+  const adminCookie = await login('admin@ironforge.test', 'Admin@123');
+  const trainerCookie = await login('trainer@ironforge.test', 'Trainer@123');
+  const memberCookie = await login('member@ironforge.test', 'Member@123');
+  const freshMemberCookie = await login('member2@ironforge.test', 'Member@123');
+  const plans = [plan];
+  const testPlan = plan;
+
   // --- SECTION 1: PUBLIC & UNAUTHENTICATED GATING ---
   console.log('\n--- SECTION 1: Public Config & Unauthenticated Gating ---');
-  
+
   // Public config endpoint should be accessible without auth
   const publicConfig = await request({ hostname: '127.0.0.1', port: 5000, path: '/api/payments/config', method: 'GET' });
   assert(publicConfig.status === 200, '1. Public payment config is accessible (HTTP 200)');
@@ -89,7 +165,6 @@ async function runTests() {
     { email: 'admin@ironforge.test', password: 'Admin@123' }
   );
   assert(adminLogin.status === 200, '12. Admin login succeeded');
-  const adminCookie = adminLogin.headers['set-cookie'];
 
   // Trainer Login
   const trainerLogin = await request(
@@ -97,7 +172,6 @@ async function runTests() {
     { email: 'trainer@ironforge.test', password: 'Trainer@123' }
   );
   assert(trainerLogin.status === 200, '13. Trainer login succeeded');
-  const trainerCookie = trainerLogin.headers['set-cookie'];
 
   // Member Login (Rahul Patel)
   const memberLogin = await request(
@@ -105,7 +179,6 @@ async function runTests() {
     { email: 'member@ironforge.test', password: 'Member@123' }
   );
   assert(memberLogin.status === 200, '14. Member login succeeded');
-  const memberCookie = memberLogin.headers['set-cookie'];
 
   // Register Fresh Member for isolated payment lifecycle
   const freshEmail = `test.pay.athlete.${timestamp}@ironforge.test`;
@@ -114,16 +187,13 @@ async function runTests() {
     { name: 'Fresh Payment Athlete', email: freshEmail, password: 'Member@123' }
   );
   assert(freshMemberReg.status === 201, '15. Fresh member registered');
-  const freshMemberCookie = freshMemberReg.headers['set-cookie'];
 
-  // Retrieve plans list
+  // Retrieve plans list (seeded in isolation setup)
   const plansRes = await request(
     { hostname: '127.0.0.1', port: 5000, path: '/api/membership-plans', method: 'GET', headers: { Cookie: adminCookie } }
   );
   assert(plansRes.status === 200, '16. Retrieved membership plans');
-  const plans = plansRes.data.data.plans;
-  assert(plans.length >= 1, '17. At least one membership plan exists');
-  const testPlan = plans[0]; // e.g. Basic / Pro Plan
+  assert(plansRes.data.data.plans.length >= 1, '17. At least one membership plan exists');
 
   // --- SECTION 3: RBAC ISOLATION ---
   console.log('\n--- SECTION 3: Role-Based Access Control (RBAC) Restrictions ---');
@@ -232,6 +302,9 @@ async function runTests() {
     .update(`${createdOrderId}|${fakePaymentId}`)
     .digest('hex');
 
+  // Register the captured gateway payment authoritatively before verification
+  registerMockPayment(fakePaymentId, createdOrderId, 49900, 'INR', 'card', true);
+
   const goodVerify = await request(
     { hostname: '127.0.0.1', port: 5000, path: '/api/payments/verify', method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: freshMemberCookie } },
     {
@@ -302,6 +375,9 @@ async function runTests() {
   assert(webhookOrderRes.status === 201, '46. Secondary order created for webhook test');
   const webhookOrderId = webhookOrderRes.data.data.orderId;
   const webhookPaymentId = `pay_wh_${timestamp}`;
+
+  // Register the captured gateway payment authoritatively before webhook delivery
+  registerMockPayment(webhookPaymentId, webhookOrderId, testPlan.price * 100, 'INR', 'upi', true);
 
   const webhookPayload = JSON.stringify({
     event: 'payment.captured',
@@ -552,6 +628,8 @@ async function runTests() {
   console.log('\n==================================================');
   console.log(`🎉 ALL ${passedCount}/${totalCount} PHASE 8 HARDENED TESTS PASSED SUCCESSFULLY!`);
   console.log('==================================================\n');
+  try { await phase8Server.close(); } catch (e) {}
+  try { await mongoose.connection.close(); } catch (e) {}
 }
 
 runTests().catch((err) => {

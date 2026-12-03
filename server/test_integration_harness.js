@@ -458,7 +458,9 @@ async function run() {
   installStandardMockAdapter();
   await seedFixtures();
 
-  server = await new Promise((r) => app.listen(PORT, '127.0.0.1', () => r()));
+  server = await new Promise((r) => {
+    const s = app.listen(PORT, '127.0.0.1', () => r(s));
+  });
   console.log(`\nIsolated backend listening on http://127.0.0.1:${PORT}`);
 
   await authenticate();
@@ -466,8 +468,12 @@ async function run() {
   try {
     await runHttpSuite();
 
-    // Execute existing Phase 8 and Adversarial QA suites against the isolated backend.
-    // They connect to port 5000; the server uses the mocked gateway (no live Razorpay).
+    // Release port 5000 before spawning self-hosted Phase 8 and Adversarial QA suites
+    if (server) {
+      await new Promise((r) => server.close(r));
+      server = null;
+    }
+
     const phase8 = await spawnSuite('test_phase8.js');
     const adversarial = await spawnSuite('test_final_qa_adversarial.js');
 

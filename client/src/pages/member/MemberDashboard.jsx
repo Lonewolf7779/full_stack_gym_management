@@ -231,6 +231,7 @@ export default function MemberDashboard() {
     loading: true,
     available: true,
     mode: 'test',
+    demoMode: false,
     verifiedByGateway: false,
     methods: {
       credit_card: true,
@@ -243,6 +244,7 @@ export default function MemberDashboard() {
     errorMessage: '',
   });
   const [paymentProcessing, setPaymentProcessing] = useState(false);
+  const [demoCheckoutSession, setDemoCheckoutSession] = useState(null);
   const [checkoutLifecycle, setCheckoutLifecycle] = useState(null);
   const [checkoutStatusDetail, setCheckoutStatusDetail] = useState('');
   const [activeOrderContext, setActiveOrderContext] = useState(null);
@@ -415,10 +417,15 @@ export default function MemberDashboard() {
         netbanking: true,
         wallet: true,
       };
+      const isLocalLoopback =
+        typeof window !== 'undefined' &&
+        (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
+
       setGatewayConfig({
         loading: false,
         available: true,
         mode: cfg?.mode || 'test',
+        demoMode: Boolean(cfg?.demoMode === true && isLocalLoopback),
         verifiedByGateway: Boolean(cfg?.verifiedByGateway),
         methods,
         methodDetails: cfg?.methodDetails || null,
@@ -846,17 +853,7 @@ export default function MemberDashboard() {
       setCheckoutLifecycle('opening_checkout');
       setCheckoutStatusDetail(CHECKOUT_LIFECYCLE_META.opening_checkout.detail);
 
-      const scriptLoaded = await loadRazorpayScript();
-      if (!scriptLoaded) {
-        setCheckoutLifecycle('payment_failed');
-        setCheckoutStatusDetail('Could not load Razorpay Checkout script. Check your network connection and retry.');
-        setError('Could not initialize Razorpay checkout script. Please check connection.');
-        setPaymentProcessing(false);
-        inFlightCheckoutRef.current = false;
-        return;
-      }
-
-      // 2. Open official Razorpay Standard Checkout using supported config.display sequencing
+      // 2. Build official Razorpay Standard Checkout options using supported config.display sequencing
       const options = {
         key: orderData.keyId,
         amount: orderData.amountInPaise,
@@ -962,6 +959,31 @@ export default function MemberDashboard() {
           },
         },
       };
+
+      // Isolated Local Demonstration Mode: zero external checkout.razorpay.com requests!
+      if (gatewayConfig.demoMode) {
+        setCheckoutLifecycle('awaiting_payment');
+        setCheckoutStatusDetail(
+          'Demonstration Gateway Window open — authorize or cancel inside the local sandbox below.'
+        );
+        setDemoCheckoutSession({
+          orderData,
+          options,
+          instrument: selectedPaymentMethod,
+          authorizing: false,
+        });
+        return;
+      }
+
+      const scriptLoaded = await loadRazorpayScript();
+      if (!scriptLoaded) {
+        setCheckoutLifecycle('payment_failed');
+        setCheckoutStatusDetail('Could not load Razorpay Checkout script. Check your network connection and retry.');
+        setError('Could not initialize Razorpay checkout script. Please check connection.');
+        setPaymentProcessing(false);
+        inFlightCheckoutRef.current = false;
+        return;
+      }
 
       const rzp = new window.Razorpay(options);
       rzp.on('payment.failed', function (failResp) {
@@ -2663,6 +2685,108 @@ export default function MemberDashboard() {
           size="lg"
         >
           <div className="checkout-modal-content">
+            {/* Clearly Labeled Local Demonstration Mode Banner */}
+            {gatewayConfig.demoMode && (
+              <div
+                className="demo-payment-mode-banner"
+                data-testid="demo-payment-mode-banner"
+                role="note"
+              >
+                <span className="demo-mode-ribbon">DEMONSTRATION PAYMENT MODE</span>
+                <span>
+                  Isolated local presentation sandbox using a mocked payment gateway.{' '}
+                  <strong>No real money is charged and zero external payment requests are sent.</strong>
+                </span>
+              </div>
+            )}
+
+            {/* Local Mocked Gateway Simulator Card (Active only in isolated local DEMO_PAYMENT_MODE) */}
+            {gatewayConfig.demoMode && demoCheckoutSession && (
+              <div
+                className="demo-gateway-simulator-card"
+                data-testid="demo-gateway-simulator"
+                role="region"
+                aria-label="Demonstration Payment Gateway Window"
+              >
+                <div className="demo-gateway-header">
+                  <div>
+                    <span className="demo-gateway-badge">MOCKED RAZORPAY SANDBOX · DEMO ONLY</span>
+                    <h4 className="demo-gateway-title">
+                      IronForge Gym — Demonstration Checkout
+                    </h4>
+                  </div>
+                  <div className="demo-gateway-amount">
+                    ₹{Number(demoCheckoutSession.orderData?.amount || 0).toLocaleString('en-IN')} INR
+                  </div>
+                </div>
+
+                <div className="demo-gateway-meta-grid">
+                  <div>
+                    <span className="demo-gateway-label">Authoritative Order ID</span>
+                    <code>{demoCheckoutSession.orderData?.orderId}</code>
+                  </div>
+                  <div>
+                    <span className="demo-gateway-label">Selected Instrument</span>
+                    <strong>{formatPaymentMethodLabel(demoCheckoutSession.instrument)}</strong>
+                  </div>
+                  <div>
+                    <span className="demo-gateway-label">Standard Checkout Sequence</span>
+                    <code>
+                      {(demoCheckoutSession.orderData?.checkoutConfig?.display?.sequence || []).join(' → ')}
+                    </code>
+                  </div>
+                </div>
+
+                <div className="demo-gateway-actions">
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    disabled={demoCheckoutSession.authorizing}
+                    onClick={async () => {
+                      const session = demoCheckoutSession;
+                      setDemoCheckoutSession(null);
+                      if (session?.options?.modal?.ondismiss) {
+                        await session.options.modal.ondismiss();
+                      }
+                    }}
+                  >
+                    Cancel Demo Checkout
+                  </Button>
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    icon={demoCheckoutSession.authorizing ? Loader2 : CheckCircle2}
+                    disabled={demoCheckoutSession.authorizing}
+                    onClick={async () => {
+                      const session = demoCheckoutSession;
+                      try {
+                        setDemoCheckoutSession((prev) =>
+                          prev ? { ...prev, authorizing: true } : prev
+                        );
+                        const authPayload = await paymentsApi.authorizeDemoOrder({
+                          orderId: session.orderData.orderId,
+                          instrument: session.instrument,
+                        });
+                        setDemoCheckoutSession(null);
+                        await session.options.handler(authPayload);
+                      } catch (demoErr) {
+                        setDemoCheckoutSession(null);
+                        setCheckoutLifecycle('payment_failed');
+                        setCheckoutStatusDetail(demoErr.message || 'Demo authorization failed.');
+                        setError(demoErr.message || 'Demo authorization failed.');
+                        setPaymentProcessing(false);
+                        inFlightCheckoutRef.current = false;
+                      }
+                    }}
+                  >
+                    {demoCheckoutSession.authorizing
+                      ? 'Authorizing Demo Payment...'
+                      : `Complete Demo Payment (${formatPaymentMethodLabel(demoCheckoutSession.instrument)})`}
+                  </Button>
+                </div>
+              </div>
+            )}
+
             {/* Gateway Availability Alert */}
             {!gatewayConfig.loading && !gatewayConfig.available && (
               <div className="checkout-lifecycle-banner lifecycle-danger" role="alert">
