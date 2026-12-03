@@ -873,7 +873,7 @@ export const paymentsApi = {
     return data.data;
   },
 
-  verifyPayment: async ({ razorpay_order_id, razorpay_payment_id, razorpay_signature, selected_method }) => {
+  verifyPayment: async ({ razorpay_order_id, razorpay_payment_id, razorpay_signature }) => {
     const response = await fetch(`${API_BASE_URL}/payments/verify-payment`, {
       method: 'POST',
       headers: {
@@ -885,7 +885,6 @@ export const paymentsApi = {
         razorpay_order_id,
         razorpay_payment_id,
         razorpay_signature,
-        selected_method,
       }),
     });
     const data = await response.json();
@@ -893,22 +892,44 @@ export const paymentsApi = {
     return data.data;
   },
 
-  confirmUpiQr: async ({ orderId, upiId, utrNumber }) => {
-    const response = await fetch(`${API_BASE_URL}/payments/confirm-upi-qr`, {
+  getOrderStatus: async (orderId) => {
+    const response = await fetch(`${API_BASE_URL}/payments/order/${encodeURIComponent(orderId)}/status`, {
+      method: 'GET',
+      headers: { 'Accept': 'application/json' },
+      credentials: 'include',
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.message || 'Failed to check payment status');
+    return data.data;
+  },
+
+  cancelOrder: async (orderId) => {
+    const response = await fetch(`${API_BASE_URL}/payments/order/${encodeURIComponent(orderId)}/cancel`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         'Accept': 'application/json',
       },
       credentials: 'include',
-      body: JSON.stringify({ orderId, upiId, utrNumber }),
+      body: JSON.stringify({}),
     });
-    const data = await response.json().catch(() => ({}));
-    if (!response.ok) {
-      const err = new Error(data.message || 'UPI QR payment confirmation failed');
-      err.status = response.status;
-      throw err;
-    }
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.message || 'Failed to cancel pending order');
+    return data.data;
+  },
+
+  authorizeDemoOrder: async ({ orderId, instrument }) => {
+    const response = await fetch(`${API_BASE_URL}/payments/demo-authorize`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Accept': 'application/json',
+      },
+      credentials: 'include',
+      body: JSON.stringify({ orderId, instrument }),
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.message || 'Failed to authorize demonstration order');
     return data.data;
   },
 
@@ -932,6 +953,7 @@ export const paymentsApi = {
     if (params.page) query.append('page', params.page);
     if (params.limit) query.append('limit', params.limit);
     if (params.status) query.append('status', params.status);
+    if (params.fulfillmentStatus) query.append('fulfillmentStatus', params.fulfillmentStatus);
     if (params.paymentMethod) query.append('paymentMethod', params.paymentMethod);
     if (params.memberId) query.append('memberId', params.memberId);
     if (params.planId) query.append('planId', params.planId);

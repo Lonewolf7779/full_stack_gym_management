@@ -16,8 +16,20 @@ const webhookEventSchema = new mongoose.Schema(
     },
     status: {
       type: String,
-      enum: ['processed', 'ignored', 'failed'],
-      default: 'processed',
+      enum: ['processing', 'processed', 'ignored', 'failed'],
+      default: 'processing',
+    },
+    processingLockUntil: {
+      type: Date,
+      default: null,
+    },
+    processedAt: {
+      type: Date,
+      default: null,
+    },
+    lastError: {
+      type: String,
+      default: null,
     },
     receivedAt: {
       type: Date,

@@ -17,7 +17,12 @@ export default function LoginPage() {
   const navigate = useNavigate();
   const location = useLocation();
 
-  const redirectPath = location.state?.from?.pathname || null;
+  const ALLOWED_INTERNAL_REDIRECTS = new Set(['/admin', '/trainer', '/member']);
+  const candidateRedirect = location.state?.from?.pathname || null;
+  const redirectPath =
+    typeof candidateRedirect === 'string' && ALLOWED_INTERNAL_REDIRECTS.has(candidateRedirect)
+      ? candidateRedirect
+      : null;
 
   const handleSubmit = async (e) => {
     e.preventDefault();

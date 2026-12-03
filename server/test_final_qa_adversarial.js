@@ -1,7 +1,18 @@
 require('dotenv').config();
+process.env.NODE_ENV = 'test';
+process.env.MONGODB_URI = process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/gym_adversarial_test';
+process.env.PORT = '5000';
+
 const http = require('http');
 const crypto = require('crypto');
 const jwt = require('jsonwebtoken');
+const mongoose = require('mongoose');
+const { setMockGatewayAdapter } = require('./src/services/razorpayGateway');
+const app = require('./src/app');
+const { spawn } = require('child_process');
+const User = require('./src/models/User');
+const Member = require('./src/models/Member');
+const MembershipPlan = require('./src/models/MembershipPlan');
 
 async function request(options, body = null) {
   return new Promise((resolve, reject) => {
@@ -53,6 +64,75 @@ async function runAdversarialTests() {
 
   const ts = Date.now();
   const jwtSecret = process.env.JWT_SECRET || 'IronForgeSecretKey2026ProductionJWTTokenSecurityKey';
+
+  // --- Test isolation setup (test-only; cannot run in production) ---
+  // Seeds the full fixture set via the project seed script, starts the real
+  // Express app on loopback:5000 with the mocked Razorpay gateway, and
+  // registers authoritative captured gateway payments before verification.
+  const MOCK_PAYMENTS = new Map();
+  const registerMockPayment = (id, orderId, amountPaise, currency = 'INR', method = 'card', captured = true) => {
+    MOCK_PAYMENTS.set(id, {
+      id, order_id: orderId, amount: amountPaise, currency, status: captured ? 'captured' : 'authorized',
+      captured, method, amount_refunded: 0,
+      card: method === 'card' ? { type: 'credit', network: 'Visa' } : {},
+    });
+  };
+
+  const mockGatewayAdapter = {
+    fetchMethods: async () => ({
+      card: true, credit_card: true, debit_card: true, upi: true, upi_intent: true, qr: true,
+      netbanking: { SBIN: 'State Bank of India' }, wallet: { mobikwik: true },
+    }),
+    orders: {
+      create: async ({ amount, currency, receipt, notes }) => {
+        const id = `order_adv_${Date.now()}_${Math.floor(Math.random() * 10000)}`;
+        return { id, amount, currency, receipt, notes, status: 'created' };
+      },
+      fetchPayments: async () => ({ items: [] }),
+    },
+    payments: {
+      fetch: async (paymentId) => {
+        if (!MOCK_PAYMENTS.has(paymentId)) {
+          const err = new Error('The id provided does not exist');
+          err.statusCode = 400;
+          err.error = { code: 'BAD_REQUEST_ERROR' };
+          throw err;
+        }
+        return MOCK_PAYMENTS.get(paymentId);
+      },
+    },
+  };
+  setMockGatewayAdapter(mockGatewayAdapter);
+
+  await mongoose.connect(process.env.MONGODB_URI);
+  await mongoose.connection.db.dropDatabase();
+  await Promise.all([User.syncIndexes(), Member.syncIndexes(), MembershipPlan.syncIndexes()]);
+
+  // Seed the full fixture set (admin, Marcus, Elena, Rahul, Sarah, plans, etc.)
+  await new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, ['src/scripts/seedUsers.js'], {
+      cwd: __dirname, env: { ...process.env }, stdio: ['ignore', 'pipe', 'pipe']
+    });
+    let err = '';
+    child.stderr.on('data', (d) => (err += d.toString()));
+    child.on('close', (code) => (code === 0 ? resolve() : reject(new Error('seedUsers failed: ' + err.slice(-500)))));
+    child.on('error', reject);
+  });
+
+  const adversarialServer = await new Promise((resolve) => {
+    const s = app.listen(5000, '127.0.0.1', () => resolve(s));
+  });
+
+  const login = async (email, password) => {
+    const res = await request({ hostname: '127.0.0.1', port: 5000, path: '/api/auth/login', method: 'POST', headers: { 'Content-Type': 'application/json' } }, { email, password });
+    const m = res.headers['set-cookie']?.[0]?.match(/token=([^;]+)/);
+    return m ? `token=${m[1]}` : '';
+  };
+  const adminCookie = await login('admin@ironforge.test', 'Admin@123');
+  const marcusCookie = await login('trainer@ironforge.test', 'Trainer@123');
+  const elenaCookie = await login('elena@ironforge.test', 'Trainer@123');
+  const rahulCookie = await login('member@ironforge.test', 'Member@123');
+  const sarahCookie = await login('sarah@ironforge.test', 'Member@123');
 
   // -----------------------------------------------------------------
   // 1. AUTHENTICATION & SESSION ATTACK VECTORS
@@ -106,35 +186,30 @@ async function runAdversarialTests() {
     { email: 'admin@ironforge.test', password: 'Admin@123' }
   );
   assert(adminRes.status === 200, '1.7 Admin login succeeds with HTTP 200');
-  const adminCookie = extractCookie(adminRes.headers);
 
   const marcusRes = await request(
     { hostname: '127.0.0.1', port: 5000, path: '/api/auth/login', method: 'POST', headers: { 'Content-Type': 'application/json' } },
     { email: 'trainer@ironforge.test', password: 'Trainer@123' }
   );
   assert(marcusRes.status === 200, '1.8 Trainer Marcus login succeeds with HTTP 200');
-  const marcusCookie = extractCookie(marcusRes.headers);
 
   const elenaRes = await request(
     { hostname: '127.0.0.1', port: 5000, path: '/api/auth/login', method: 'POST', headers: { 'Content-Type': 'application/json' } },
     { email: 'elena@ironforge.test', password: 'Trainer@123' }
   );
   assert(elenaRes.status === 200, '1.9 Trainer Elena login succeeds with HTTP 200');
-  const elenaCookie = extractCookie(elenaRes.headers);
 
   const rahulRes = await request(
     { hostname: '127.0.0.1', port: 5000, path: '/api/auth/login', method: 'POST', headers: { 'Content-Type': 'application/json' } },
     { email: 'member@ironforge.test', password: 'Member@123' }
   );
   assert(rahulRes.status === 200, '1.10 Member Rahul login succeeds with HTTP 200');
-  const rahulCookie = extractCookie(rahulRes.headers);
 
   const sarahRes = await request(
     { hostname: '127.0.0.1', port: 5000, path: '/api/auth/login', method: 'POST', headers: { 'Content-Type': 'application/json' } },
     { email: 'sarah@ironforge.test', password: 'Member@123' }
   );
   assert(sarahRes.status === 200, '1.11 Member Sarah login succeeds with HTTP 200');
-  const sarahCookie = extractCookie(sarahRes.headers);
 
   // Retrieve persona member and trainer documents
   const allMembersRes = await request({
@@ -462,7 +537,14 @@ async function runAdversarialTests() {
   // 5.4 Payment verification with genuine matching signature
   const genuinePaymentId = `pay_real_${ts}`;
   const orderId = orderRes.data.data.orderId;
-  const razorpaySecret = process.env.RAZORPAY_KEY_SECRET || 'IronForgeRazorpaySecret2026Key';
+  const razorpaySecret = process.env.RAZORPAY_KEY_SECRET;
+  if (!razorpaySecret) {
+    throw new Error('Test runner requires isolated RAZORPAY_KEY_SECRET in env.');
+  }
+
+  // Register the captured gateway payment authoritatively before verification
+  registerMockPayment(genuinePaymentId, orderId, 9900, 'INR', 'card', true);
+
   const validSignature = crypto
     .createHmac('sha256', razorpaySecret)
     .update(`${orderId}|${genuinePaymentId}`)
@@ -479,6 +561,8 @@ async function runAdversarialTests() {
   );
   assert(genuineVerify.status === 200, '5.6 Genuine signature payment verification succeeded with HTTP 200');
   assert(genuineVerify.data.data.payment.status === 'paid', '5.7 Payment record status is paid');
+  assert(genuineVerify.data.data.payment.fulfillmentStatus === 'fulfilled', '5.7b Payment record fulfillmentStatus is fulfilled');
+  assert(genuineVerify.data.data.payment.metadata?.gatewayVerified === true, '5.7c Payment record carries authoritative gatewayVerified flag');
 
   // 5.5 Duplicate payment verification (Idempotency)
   const replayVerify = await request(
@@ -632,6 +716,8 @@ async function runAdversarialTests() {
   console.log('\n================================================================');
   console.log(`🎉 FINAL ADVERSARIAL QA SUITE COMPLETED: ${passedCount} / ${totalCount} PASSED (100%)`);
   console.log('================================================================\n');
+  try { await adversarialServer.close(); } catch (e) {}
+  try { await mongoose.connection.close(); } catch (e) {}
 }
 
 runAdversarialTests()
