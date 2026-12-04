@@ -3066,7 +3066,7 @@ export default function MemberDashboard() {
               aria-labelledby="payment-methods-heading"
             >
               {CHECKOUT_PAYMENT_OPTIONS.map((opt, idx) => {
-                const IconComp = opt.icon;
+                
                 const disabled = isMethodDisabled(opt.id);
                 const isSelected = selectedPaymentMethod === opt.id && !disabled;
 
@@ -3106,7 +3106,7 @@ export default function MemberDashboard() {
                   >
                     <div className="payment-method-card-top">
                       <div className={`payment-method-icon-box ${isSelected ? 'active' : ''}`}>
-                        <IconComp size={20} />
+                        <PaymentMethodSvgIcon methodId={opt.id} />
                       </div>
                       <div className="payment-method-radio-indicator" aria-hidden="true">
                         {disabled ? (
