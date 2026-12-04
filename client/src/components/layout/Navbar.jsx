@@ -405,7 +405,7 @@ export default function Navbar() {
                   iconPosition="left"
                   className="btn-user-dashboard"
                 >
-                  <span className="user-nav-name">{user?.name?.split(' ')[0]}</span>
+                  <span className="user-nav-name">Dashboard</span>
                   <span className="user-nav-role">({user?.role})</span>
                 </Button>
               </Link>
@@ -524,11 +524,11 @@ export default function Navbar() {
               <>
                 <Link to={getDashboardPath(user?.role)} onClick={() => setMobileMenuOpen(false)}>
                   <Button variant="primary" fullWidth size="md" icon={LayoutDashboard}>
-                    Open Dashboard ({user?.role})
+                    Open Dashboard
                   </Button>
                 </Link>
                 <Button variant="outline" fullWidth size="md" icon={LogOut} onClick={handleLogout}>
-                  Sign Out ({user?.name})
+                  Sign Out
                 </Button>
               </>
             ) : (
