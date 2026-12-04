@@ -13,7 +13,9 @@
     "test:integration": "node test_integration_harness.js",
     "test:recovery": "node test_payment_recovery_worker.js",
     "demo:server": "node src/scripts/startDemoServer.js",
-    "reconcile:payments": "node src/scripts/reconcileHistoricalPayments.js"
+    "reconcile:payments": "node src/scripts/reconcileHistoricalPayments.js",
+    "plans:sync:dry": "node src/scripts/syncMembershipPlans.js",
+    "plans:sync:apply": "node src/scripts/syncMembershipPlans.js --apply"
   },
   "dependencies": {
     "bcryptjs": "^2.4.3",

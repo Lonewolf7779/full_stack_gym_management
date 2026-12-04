@@ -76,7 +76,10 @@ const checkMongoTransactionSupport = async () => {
 
 /**
  * Build official Razorpay Standard Checkout `config.display` sequencing native instruments
- * so the user's selected category opens first with ZERO duplicated Cards tabs and ZERO invented fields.
+ * with `show_default_blocks: false` so:
+ *  - Only the 4 deduplicated native Razorpay categories (`upi`, `card`, `netbanking`, `wallet`) render
+ *  - Razorpay never appends duplicate default/Recommended UPI blocks or unsolicited Pay Later/EMI tabs
+ *  - Cards open directly into the card form without duplicate custom-block "Pay Via Card" wrappers
  */
 const buildRazorpayCheckoutDisplayConfig = (preferredMethod = 'upi') => {
   const sequenceMap = {
@@ -93,7 +96,7 @@ const buildRazorpayCheckoutDisplayConfig = (preferredMethod = 'upi') => {
     display: {
       sequence,
       preferences: {
-        show_default_blocks: true,
+        show_default_blocks: false,
       },
     },
   };

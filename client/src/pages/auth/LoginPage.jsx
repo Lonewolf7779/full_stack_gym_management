@@ -24,6 +24,10 @@ export default function LoginPage() {
       ? candidateRedirect
       : null;
 
+  const queryParams = new URLSearchParams(location.search || '');
+  const rawPlanId = queryParams.get('planId') || '';
+  const selectedPlanId = /^[0-9a-fA-F]{24}$/.test(rawPlanId) ? rawPlanId : null;
+
   const handleSubmit = async (e) => {
     e.preventDefault();
     setError('');
@@ -45,7 +49,7 @@ export default function LoginPage() {
       } else if (user.role === 'trainer') {
         navigate('/trainer', { replace: true });
       } else {
-        navigate('/member', { replace: true });
+        navigate(selectedPlanId ? `/member?planId=${selectedPlanId}&checkout=1` : '/member', { replace: true });
       }
     } catch (err) {
       setError(err.message || 'Login failed. Please check your credentials.');

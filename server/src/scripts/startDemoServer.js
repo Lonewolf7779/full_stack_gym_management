@@ -60,18 +60,13 @@ async function startIsolatedDemo() {
   await runBaseSeed();
   await mongoose.connect(process.env.MONGODB_URI);
 
-  // Set realistic INR membership pricing for the presentation
-  await MembershipPlan.updateOne({ name: 'Basic Plan' }, { $set: { price: 499 } });
-  await MembershipPlan.updateOne({ name: 'Standard Plan' }, { $set: { price: 1299 } });
-  await MembershipPlan.updateOne({ name: 'Premium Elite' }, { $set: { price: 3999 } });
-
   const adminUser = await User.findOne({ email: 'admin@ironforge.test' });
   const rahulUser = await User.findOne({ email: 'member@ironforge.test' });
   const sarahUser = await User.findOne({ email: 'sarah@ironforge.test' });
   const rahulMember = await Member.findOne({ user: rahulUser._id });
   const sarahMember = await Member.findOne({ user: sarahUser._id });
-  const basicPlan = await MembershipPlan.findOne({ name: 'Basic Plan' });
-  const stdPlan = await MembershipPlan.findOne({ name: 'Standard Plan' });
+  const basicPlan = await MembershipPlan.findOne({ name: { $in: ['Basic', 'Basic Plan'] } });
+  const stdPlan = await MembershipPlan.findOne({ name: { $in: ['Standard', 'Standard Plan'] } });
 
   // Seed representative historical + verified payment records across all instruments for Admin Ledger showcase
   await Payment.deleteMany({});

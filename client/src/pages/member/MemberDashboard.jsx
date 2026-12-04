@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import {
   UserCheck,
@@ -66,39 +67,119 @@ const CHECKOUT_PAYMENT_OPTIONS = [
   {
     id: 'credit_card',
     title: 'Credit Card',
-    description: 'Pay securely using supported credit cards.',
+    description: 'Instant authorization with major credit networks.',
     meta: 'Visa · Mastercard · RuPay',
-    icon: CreditCard,
   },
   {
     id: 'debit_card',
     title: 'Debit Card',
-    description: 'Pay securely using supported debit cards.',
-    meta: 'Domestic Bank Debit Cards',
-    icon: Shield,
+    description: 'Direct bank debit card checkout with OTP security.',
+    meta: 'All Domestic Bank Cards',
   },
   {
     id: 'upi',
-    title: 'UPI / Scan QR',
-    description: 'Pay using supported UPI apps or scan a secure payment QR when available.',
-    meta: 'UPI Intent · Dynamic QR',
-    icon: QrCode,
+    title: 'UPI / QR',
+    description: 'Scan dynamic QR on desktop or pay via any UPI app.',
+    meta: 'QR · GPay · PhonePe · BHIM',
   },
   {
     id: 'netbanking',
     title: 'Netbanking',
-    description: 'Pay directly through supported banks.',
+    description: 'Direct online banking across major Indian banks.',
     meta: 'All Supported Indian Banks',
-    icon: Landmark,
   },
   {
     id: 'wallet',
-    title: 'Digital Wallet',
-    description: 'Pay using supported digital wallets.',
+    title: 'Wallet',
+    description: 'Fast checkout with supported digital wallets.',
     meta: 'Supported Digital Wallets',
-    icon: Wallet,
   },
 ];
+
+function PaymentMethodSvgIcon({ methodId }) {
+  switch (methodId) {
+    case 'credit_card':
+      return (
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <rect x="2" y="4.5" width="20" height="15" rx="3" stroke="currentColor" strokeWidth="1.8" />
+          <path d="M2 9.5H22" stroke="currentColor" strokeWidth="1.8" />
+          <rect x="5.5" y="13" width="4" height="3" rx="0.8" fill="currentColor" />
+          <circle cx="16.5" cy="14.5" r="1.4" fill="currentColor" fillOpacity="0.85" />
+          <circle cx="18.3" cy="14.5" r="1.4" fill="currentColor" fillOpacity="0.5" />
+        </svg>
+      );
+    case 'debit_card':
+      return (
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <rect x="2" y="5" width="16" height="12.5" rx="2.5" stroke="currentColor" strokeWidth="1.8" />
+          <path d="M2 9.2H18" stroke="currentColor" strokeWidth="1.8" />
+          <path d="M5.2 13.5H9.2" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+          <path
+            d="M18.5 11.5L21.5 12.8V15.6C21.5 17.8 20.2 19.5 18.5 20.3C16.8 19.5 15.5 17.8 15.5 15.6V12.8L18.5 11.5Z"
+            fill="currentColor"
+            fillOpacity="0.2"
+            stroke="currentColor"
+            strokeWidth="1.6"
+            strokeLinejoin="round"
+          />
+        </svg>
+      );
+    case 'upi':
+      return (
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <rect x="3" y="3" width="6.5" height="6.5" rx="1.3" stroke="currentColor" strokeWidth="1.8" />
+          <rect x="14.5" y="3" width="6.5" height="6.5" rx="1.3" stroke="currentColor" strokeWidth="1.8" />
+          <rect x="3" y="14.5" width="6.5" height="6.5" rx="1.3" stroke="currentColor" strokeWidth="1.8" />
+          <rect x="5.3" y="5.3" width="1.9" height="1.9" fill="currentColor" />
+          <rect x="16.8" y="5.3" width="1.9" height="1.9" fill="currentColor" />
+          <rect x="5.3" y="16.8" width="1.9" height="1.9" fill="currentColor" />
+          <path
+            d="M15.5 13.5L13.5 17.5H16.8L15.5 21L19.8 16.5H16.6L18 13.5H15.5Z"
+            fill="currentColor"
+          />
+        </svg>
+      );
+    case 'netbanking':
+      return (
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <path d="M3 9.5L12 4L21 9.5H3Z" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" />
+          <path d="M5.5 9.5V17.5M9.8 9.5V17.5M14.2 9.5V17.5M18.5 9.5V17.5" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+          <path d="M3 20H21" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+        </svg>
+      );
+    default:
+      return (
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <path
+            d="M3.5 7.5C3.5 6.12 4.62 5 6 5H18.5C19.6 5 20.5 5.9 20.5 7V17.5C20.5 18.88 19.38 20 18 20H6C4.62 20 3.5 18.88 3.5 17.5V7.5Z"
+            stroke="currentColor"
+            strokeWidth="1.8"
+          />
+          <path d="M15.5 10.5H20.5V14.5H15.5C14.4 14.5 13.5 13.6 13.5 12.5C13.5 11.4 14.4 10.5 15.5 10.5Z" stroke="currentColor" strokeWidth="1.7" />
+          <circle cx="16" cy="12.5" r="1" fill="currentColor" />
+        </svg>
+      );
+  }
+}
+
+const getPlanTierTag = (plan, index = 0, total = 3) => {
+  const n = String(plan?.name || '').toLowerCase();
+  if (n.includes('standard') || (total === 3 && index === 1)) {
+    return { label: 'Most Popular', popular: true };
+  }
+  if (n.includes('premium') || n.includes('elite') || Number(plan?.duration) >= 12) {
+    return { label: 'VIP Tier', popular: false };
+  }
+  if (n.includes('basic') || index === 0) {
+    return { label: 'Starter', popular: false };
+  }
+  return { label: `${plan?.duration || 1}M Pass`, popular: false };
+};
+
+const formatPlanDuration = (months) => {
+  const d = Number(months) || 1;
+  return d === 1 ? '1 Month' : `${d} Months`;
+};
 
 const CHECKOUT_LIFECYCLE_META = {
   creating_order: {
@@ -170,13 +251,13 @@ const formatPaymentMethodLabel = (method) => {
     case 'debit_card':
       return 'Debit Card';
     case 'upi':
-      return 'UPI / Scan QR';
+      return 'UPI / QR';
     case 'netbanking':
       return 'Netbanking';
     case 'wallet':
-      return 'Digital Wallet';
+      return 'Wallet';
     case 'card':
-      return 'Card (Generic)';
+      return 'Card';
     case 'cash':
       return 'Cash';
     case 'bank_transfer':
@@ -190,6 +271,7 @@ const formatPaymentMethodLabel = (method) => {
 
 export default function MemberDashboard() {
   const { user } = useAuth();
+  const [searchParams, setSearchParams] = useSearchParams();
 
   const [dashboardData, setDashboardData] = useState(null);
   const [activePlan, setActivePlan] = useState(null);
@@ -395,16 +477,40 @@ export default function MemberDashboard() {
 
   const loadAvailablePlans = useCallback(async () => {
     try {
-      const res = await membershipPlansApi.getAll();
+      const res = await membershipPlansApi.getAll({ activeOnly: true });
       const activeOnly = (res || []).filter((p) => p.status === 'active');
       setAvailablePlans(activeOnly);
       if (activeOnly.length > 0 && !selectedPlanForPurchase) {
-        setSelectedPlanForPurchase(activeOnly[0]);
+        const preferredDefault =
+          activeOnly.find((p) => String(p.name || '').toLowerCase().includes('standard')) ||
+          activeOnly[0];
+        setSelectedPlanForPurchase(preferredDefault);
       }
     } catch (err) {
       console.warn('[Plans] Error fetching membership plans:', err.message);
     }
   }, [selectedPlanForPurchase]);
+
+  // Pre-select plan & optionally open checkout when arriving from Landing Page / Registration (`?planId=...&checkout=1`)
+  useEffect(() => {
+    if (!availablePlans || availablePlans.length === 0) return;
+    const paramPlanId = searchParams.get('planId');
+    const shouldOpenCheckout = searchParams.get('checkout') === '1';
+    if (!paramPlanId) return;
+
+    const matched = availablePlans.find((p) => p._id === paramPlanId);
+    if (matched) {
+      setSelectedPlanForPurchase(matched);
+      if (shouldOpenCheckout) {
+        setRenewModalOpen(true);
+      }
+    }
+
+    const nextParams = new URLSearchParams(searchParams);
+    nextParams.delete('planId');
+    nextParams.delete('checkout');
+    setSearchParams(nextParams, { replace: true });
+  }, [availablePlans, searchParams, setSearchParams]);
 
   const loadGatewayConfig = useCallback(async () => {
     try {
@@ -853,13 +959,15 @@ export default function MemberDashboard() {
       setCheckoutLifecycle('opening_checkout');
       setCheckoutStatusDetail(CHECKOUT_LIFECYCLE_META.opening_checkout.detail);
 
-      // 2. Build official Razorpay Standard Checkout options using supported config.display sequencing
+      // 2. Build official Razorpay Standard Checkout options using supported config.display + dark backdrop
+      const resolvedPlanName = orderData.plan?.name || targetPlan.name;
+      const resolvedDuration = formatPlanDuration(orderData.plan?.duration || targetPlan.duration);
       const options = {
         key: orderData.keyId,
         amount: orderData.amountInPaise,
         currency: orderData.currency || 'INR',
-        name: 'IronForge Gym',
-        description: `Membership - ${orderData.plan?.name || targetPlan.name}`,
+        name: 'IronForge Fitness',
+        description: `${resolvedPlanName} · ${resolvedDuration} Membership`,
         order_id: orderData.orderId,
         ...(orderData.checkoutConfig ? { config: orderData.checkoutConfig } : {}),
         prefill: {
@@ -874,6 +982,7 @@ export default function MemberDashboard() {
         },
         theme: {
           color: '#ff4d00',
+          backdrop_color: '#070a10',
         },
         handler: async function (response) {
           try {
@@ -920,6 +1029,10 @@ export default function MemberDashboard() {
           }
         },
         modal: {
+          confirm_close: true,
+          animation: true,
+          escape: true,
+          backdropclose: false,
           ondismiss: async function () {
             setPaymentProcessing(false);
             inFlightCheckoutRef.current = false;

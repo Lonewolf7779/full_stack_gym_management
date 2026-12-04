@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
-import { useNavigate, Link } from 'react-router-dom';
+import { useNavigate, useSearchParams, Link } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
-import { Dumbbell, User, Mail, Lock, ArrowRight, AlertCircle, CheckCircle2 } from 'lucide-react';
+import { Dumbbell, User, Mail, Lock, ArrowRight, AlertCircle } from 'lucide-react';
 import Button from '../../components/common/Button';
 import Card from '../../components/common/Card';
 import Badge from '../../components/common/Badge';
@@ -17,6 +17,9 @@ export default function RegisterPage() {
 
   const { register } = useAuth();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const rawPlanId = searchParams.get('planId') || '';
+  const selectedPlanId = /^[0-9a-fA-F]{24}$/.test(rawPlanId) ? rawPlanId : null;
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -40,7 +43,7 @@ export default function RegisterPage() {
     try {
       setSubmitting(true);
       await register({ name, email, password });
-      navigate('/member', { replace: true });
+      navigate(selectedPlanId ? `/member?planId=${selectedPlanId}&checkout=1` : '/member', { replace: true });
     } catch (err) {
       setError(err.message || 'Registration failed. Please try again.');
     } finally {
@@ -170,7 +173,7 @@ export default function RegisterPage() {
           <div className="auth-card-footer">
             <p className="switch-text">
               Already have an account?{' '}
-              <Link to="/login" className="auth-link">
+              <Link to={selectedPlanId ? `/login?planId=${selectedPlanId}` : '/login'} className="auth-link">
                 Sign In
               </Link>
             </p>

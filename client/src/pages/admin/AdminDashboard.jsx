@@ -254,7 +254,7 @@ export default function AdminDashboard() {
     name: '',
     description: '',
     duration: 1,
-    price: 29,
+    price: 499,
     features: '',
     status: 'active',
   });
@@ -1095,8 +1095,8 @@ export default function AdminDashboard() {
       name: '',
       description: '',
       duration: 1,
-      price: 29,
-      features: 'Full Gym Access, Locker Room, Shower Access',
+      price: 499,
+      features: 'Full Gym Floor & Weights Access, Standard Locker Room & Showers, Free Fitness Assessment',
       status: 'active',
     });
     setPlanModalOpen(true);
@@ -1606,7 +1606,8 @@ export default function AdminDashboard() {
                       <div>
                         <h4 style={{ fontSize: '1.05rem', marginBottom: '0.2rem' }}>{p.name}</h4>
                         <span style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>
-                          ${p.price}/month
+                          ₹{Number(p.price || 0).toLocaleString('en-IN')} /{' '}
+                          {Number(p.duration || 1) === 1 ? '1 month' : `${p.duration} months`}
                         </span>
                       </div>
                       <Badge variant="primary" size="md">
@@ -1691,7 +1692,12 @@ export default function AdminDashboard() {
                         <td>
                           {m.membershipPlan ? (
                             <Badge variant="secondary" size="sm">
-                              {m.membershipPlan.name} (${m.membershipPlan.price}/mo)
+                              {m.membershipPlan.name} (₹
+                              {Number(m.membershipPlan.price || 0).toLocaleString('en-IN')}
+                              {m.membershipPlan.duration
+                                ? ` / ${m.membershipPlan.duration} mo`
+                                : ''}
+                              )
                             </Badge>
                           ) : (
                             <span className="text-muted" style={{ fontSize: '0.85rem' }}>
@@ -2296,10 +2302,10 @@ export default function AdminDashboard() {
                           color: '#ffffff',
                         }}
                       >
-                        ${p.price}
+                        ₹{Number(p.price || 0).toLocaleString('en-IN')}
                       </span>
                       <span style={{ color: 'var(--text-muted)', fontSize: '0.9rem' }}>
-                        / {p.duration} month(s)
+                        / {Number(p.duration || 1) === 1 ? '1 month' : `${p.duration} months`}
                       </span>
                     </div>
 
@@ -3249,8 +3255,12 @@ export default function AdminDashboard() {
                       <span className="detail-value">
                         {selectedMemberDetail.membershipPlan ? (
                           <Badge variant="primary" size="sm">
-                            {selectedMemberDetail.membershipPlan.name} ($
-                            {selectedMemberDetail.membershipPlan.price}/mo)
+                            {selectedMemberDetail.membershipPlan.name} (₹
+                            {Number(selectedMemberDetail.membershipPlan.price || 0).toLocaleString('en-IN')}
+                            {selectedMemberDetail.membershipPlan.duration
+                              ? ` / ${selectedMemberDetail.membershipPlan.duration} mo`
+                              : ''}
+                            )
                           </Badge>
                         ) : (
                           'No plan assigned'
@@ -3599,7 +3609,8 @@ export default function AdminDashboard() {
                   <option value="">No Plan Assigned</option>
                   {plans.map((p) => (
                     <option key={p._id} value={p._id}>
-                      {p.name} (${p.price}/mo - {p.duration} mo)
+                      {p.name} (₹{Number(p.price || 0).toLocaleString('en-IN')} ·{' '}
+                      {Number(p.duration || 1) === 1 ? '1 month' : `${p.duration} months`})
                     </option>
                   ))}
                 </select>
@@ -4004,7 +4015,7 @@ export default function AdminDashboard() {
               </div>
 
               <div className="form-field">
-                <label className="field-label">Monthly Price ($) *</label>
+                <label className="field-label">Plan Price (₹ INR) *</label>
                 <input
                   type="number"
                   min="0"

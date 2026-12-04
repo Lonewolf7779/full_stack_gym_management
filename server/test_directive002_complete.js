@@ -356,12 +356,15 @@ async function runDirective002Suite() {
       assert(oRes.status === 201, `2.${option}: Order created for preferredMethod="${option}"`);
       assert(oRes.data.data.amount === 499 && oRes.data.data.amountInPaise === 49900, `2.${option}: Enforced authoritative INR 499 (49900 paise)`);
       const displayCfg = oRes.data.data.checkoutConfig?.display;
+      const uniqueSeq = new Set(displayCfg?.sequence || []);
       assert(
         Array.isArray(displayCfg?.sequence) &&
+          displayCfg.sequence.length === 4 &&
+          uniqueSeq.size === 4 &&
           displayCfg.sequence[0] === expectedFirstMethod[option] &&
           displayCfg.blocks === undefined &&
-          displayCfg.preferences?.show_default_blocks === true,
-        `2.${option}: Official Standard Checkout config sequences "${expectedFirstMethod[option]}" first with ZERO duplicate custom Cards blocks`
+          displayCfg.preferences?.show_default_blocks === false,
+        `2.${option}: Official Standard Checkout config sequences "${expectedFirstMethod[option]}" first with show_default_blocks=false and ZERO duplicate UPI/Card entries`
       );
       createdOrdersByOption[option] = oRes.data.data.orderId;
     }
