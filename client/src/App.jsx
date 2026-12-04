@@ -26,7 +26,11 @@ function ScrollToTop() {
 function PublicAuthRoute({ children }) {
   const { user, isAuthenticated, loading } = useAuth();
 
-  if (loading) return null;
+  if (loading) return (
+    <main className="auth-page" role="status" aria-live="polite">
+      <p>Checking your session… Please wait.</p>
+    </main>
+  );
 
   if (isAuthenticated && user) {
     if (user.role === 'admin') return <Navigate to="/admin" replace />;

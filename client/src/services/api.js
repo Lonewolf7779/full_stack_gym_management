@@ -98,8 +98,11 @@ export const authApi = {
     }
 
     inFlightAuthCheck = (async () => {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 10000);
       try {
         const response = await fetch(`${API_BASE_URL}/auth/me`, {
+          signal: controller.signal,
           method: 'GET',
           headers: {
             'Accept': 'application/json',
@@ -124,6 +127,7 @@ export const authApi = {
         }
         throw err;
       } finally {
+        clearTimeout(timeout);
         inFlightAuthCheck = null;
       }
     })();
